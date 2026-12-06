@@ -245,7 +245,6 @@ M.globalkeys = gears.table.join(
     key({ mod }, "t", sh("nitrogen"), "wallpaper picker", "apps"),
     key({ mod }, "grave", toggle_scratch, "scratchpad (special workspace)", "apps"),
     key({ ctrl }, "space", sh("rofi -theme ~/.config/awesome/rofi.rasi -show drun -show-icons"), "launcher", "apps"),
-    key({ mod }, "space", sh("rofi -theme ~/.config/awesome/rofi.rasi -show drun -show-icons"), "launcher", "apps"),
     key({ alt }, "Tab", sh("rofi -theme ~/.config/awesome/rofi.rasi -show window"), "window switcher", "apps"),
     key({ ctrl }, "Tab", sh("rofi -theme ~/.config/awesome/rofi.rasi -show window"), "window switcher", "apps"),
     key({ mod }, "period", sh([[rofimoji --selector-args="-theme $HOME/.config/awesome/rofi.rasi -no-show-icons -sort -sorting-method fzf -theme-str 'listview { columns: 2; }'"]]), "emoji picker", "apps"),
