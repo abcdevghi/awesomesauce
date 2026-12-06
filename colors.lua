@@ -90,14 +90,34 @@ local function generate(cb)
     local prog = 'def val($x): if ($x | type) == "object" then ($x.color // $x.hex // empty) else $x end; '
         .. 'def c($n): val(.colors.dark[$n] // .colors[$n].dark // .colors[$n].default // .colors[$n]); ['
         .. table.concat(parts, ", ") .. "] | @tsv"
-    local script = [[
-wp=$(awk -F= '/^file=/{gsub(/\r/, "", $2); print $2; exit}' "$HOME/.config/nitrogen/bg-saved.cfg" 2>/dev/null)
+    local script = [=[
+export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+command -v matugen >/dev/null 2>&1 || { echo "__NO_MATUGEN__" >&2; exit 1; }
+command -v jq >/dev/null 2>&1 || { echo "__NO_JQ__" >&2; exit 1; }
+wp=""
+if [ -f "$HOME/.config/nitrogen/bg-saved.cfg" ]; then
+  wp=$(awk -F= '/^file=/{gsub(/\r/, "", $2); print $2; exit}' "$HOME/.config/nitrogen/bg-saved.cfg" 2>/dev/null)
+fi
 if [ ! -f "$wp" ] && [ -f "$HOME/.fehbg" ]; then
   wp=$(sed -n "s/.*'\([^']*\)'.*/\1/p" "$HOME/.fehbg" | head -n1)
 fi
 [ -f "$wp" ] || { echo "__NO_WALLPAPER__" >&2; exit 1; }
-matugen image "$wp" --dry-run --json hex -m dark 2>/dev/null | jq -r "$1"
-]]
+flags=""
+help=$(matugen image --help 2>&1 || true)
+printf '%s' "$help" | grep -q -- '--source-color-index' && flags="$flags --source-color-index 0"
+printf '%s' "$help" | grep -q -- '--quiet' && flags="$flags --quiet"
+errf=$(mktemp "${TMPDIR:-/tmp}/matugen-err.XXXXXX")
+# shellcheck disable=SC2086
+raw=$(matugen image "$wp" --dry-run --json hex -m dark $flags 2>"$errf")
+rc=$?
+if [ "$rc" -ne 0 ] || [ -z "$raw" ]; then
+  cat "$errf" >&2
+  rm -f "$errf"
+  exit 1
+fi
+rm -f "$errf"
+printf '%s' "$raw" | sed -n '/^[[:space:]]*{/,$p' | jq -r "$1"
+]=]
     awful.spawn.easy_async({ "sh", "-c", script, "sh", prog }, function(out, stderr)
         local vals = {}
         for v in (out:gsub("%s+$", "") .. "\t"):gmatch("([^\t]*)\t") do vals[#vals + 1] = v end
@@ -108,10 +128,17 @@ matugen image "$wp" --dry-run --json hex -m dark 2>/dev/null | jq -r "$1"
             lines[#lines + 1] = string.format('    %s = "%s",', k[1], vals[i])
         end
         if not ok then
-            if (stderr or ""):find("__NO_WALLPAPER__", 1, true) then
+            local err = (stderr or ""):gsub("%s+$", "")
+            if err:find("__NO_MATUGEN__", 1, true) then
+                notify("matugen was not found in PATH (~/.local/bin and ~/.cargo/bin checked).")
+            elseif err:find("__NO_JQ__", 1, true) then
+                notify("jq was not found in PATH (required to parse matugen JSON).")
+            elseif err:find("__NO_WALLPAPER__", 1, true) then
                 notify("No wallpaper found in nitrogen or ~/.fehbg.")
+            elseif err ~= "" then
+                notify("matugen error: " .. err)
             else
-                notify("Could not read matugen palette. Check that matugen and jq are installed.")
+                notify("Could not parse matugen JSON output (unexpected format).")
             end
             cb(false)
             return

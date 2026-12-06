@@ -1,7 +1,9 @@
 -- Main menu (launcher right click, desktop right click, Mod+w). Rebuilt on every open so the
--- Material You entry always shows the current state.
+-- Material You entry always shows the current state. Uses a transparent screen backdrop while
+-- alive so clicks outside close the menu and panel hover/tooltips/actions are blocked.
 local awful = require("awful")
 local gears = require("gears")
+local wibox = require("wibox")
 local hotkeys_popup = require("awful.hotkeys_popup")
 local colors = require("colors")
 local dwindle = require("dwindle")
@@ -10,8 +12,8 @@ local terminal = "kitty"
 local editor = os.getenv("EDITOR") or "nano"
 local editor_cmd = terminal .. " -e " .. editor
 
--- rofi dies when started while the menu still holds the keyboard/pointer grab,
--- so launch it a moment after the menu has closed.
+-- rofi and scrot die when started while the menu still holds the keyboard/pointer grab,
+-- so launch them a moment after the menu has closed.
 local function later(cmd)
     return function()
         gears.timer.start_new(0.25, function()
@@ -22,46 +24,46 @@ local function later(cmd)
 end
 
 local awesome_menu = {
-    { "hotkeys", function() hotkeys_popup.show_help(nil, awful.screen.focused()) end },
-    { "manual", terminal .. " -e man awesome" },
-    { "edit config", editor_cmd .. " " .. awesome.conffile },
-    { "reset dwindle splits", function() dwindle.reset(awful.screen.focused()) end },
-    { "restart", awesome.restart },
-    { "quit", function() awesome.quit() end },
+    { "󰌌  hotkeys", function() hotkeys_popup.show_help(nil, awful.screen.focused()) end },
+    { "󰋖  manual", terminal .. " -e man awesome" },
+    { "󰏫  edit config", editor_cmd .. " " .. awesome.conffile },
+    { "󰃢  reset dwindle splits", function() dwindle.reset(awful.screen.focused()) end },
+    { "󰑓  restart", awesome.restart },
+    { "󰍃  quit", function() awesome.quit() end },
 }
 
 local apps_menu = {
-    { "terminal (kitty)", terminal },
-    { "floating terminal", terminal .. " --class float_term" },
-    { "browser (zen)", "zen-browser" },
-    { "files (dolphin)", "dolphin" },
-    { "wallpaper (nitrogen)", "nitrogen" },
-    { "audio mixer (pavucontrol)", "pavucontrol" },
-    { "system monitor", function()
+    { "󰆍  terminal (kitty)", terminal },
+    { "󰖲  floating terminal", terminal .. " --class float_term" },
+    { "󰈹  browser (zen)", "zen-browser" },
+    { "󰉋  files (dolphin)", "dolphin" },
+    { "󰸉  wallpaper (nitrogen)", "nitrogen" },
+    { "󰓃  audio mixer (pavucontrol)", "pavucontrol" },
+    { "󰍛  system monitor", function()
         awful.spawn.with_shell(terminal .. " -e sh -c 'command -v btop >/dev/null && exec btop || (command -v htop >/dev/null && exec htop || exec top)'")
     end },
 }
 
 local screenshot_menu = {
-    { "region (frozen)", later("~/.config/awesome/screenshot.sh region") },
-    { "full screen", later("~/.config/awesome/screenshot.sh full") },
-    { "full -> clipboard only", later("~/.config/awesome/screenshot.sh full-clip") },
-    { "region (5s delay)", later("~/.config/awesome/screenshot.sh region-delay") },
-    { "full (5s delay)", later("~/.config/awesome/screenshot.sh full-delay") },
+    { "󰩭  region (frozen)", later("~/.config/awesome/screenshot.sh region") },
+    { "󰍹  full screen", later("~/.config/awesome/screenshot.sh full") },
+    { "󰅍  full -> clipboard only", later("~/.config/awesome/screenshot.sh full-clip") },
+    { "󰔛  region (5s delay)", later("~/.config/awesome/screenshot.sh region-delay") },
+    { "󰔝  full (5s delay)", later("~/.config/awesome/screenshot.sh full-delay") },
 }
 
 local function build()
     local items = {
-        { "awesome", awesome_menu },
-        { "apps", apps_menu },
-        { "screenshot", screenshot_menu },
-        { "terminal", terminal },
-        { "files", "dolphin" },
-        { "launcher", later("rofi -theme ~/.config/awesome/rofi.rasi -show drun -show-icons") },
-        { "window switcher", later("rofi -theme ~/.config/awesome/rofi.rasi -show window") },
-        { "clipboard history", later("~/.config/awesome/clip.sh pick") },
-        { "emoji picker", later([[rofimoji --selector-args="-theme $HOME/.config/awesome/rofi.rasi -no-show-icons -sort -sorting-method fzf -theme-str 'listview { columns: 2; }'"]]) },
-        { "power menu", later("rofi -theme ~/.config/awesome/rofi.rasi -show p -modi p:rofi-power-menu -no-show-icons") },
+        { "󰣇  awesome", awesome_menu },
+        { "󰀻  apps", apps_menu },
+        { "󰄀  screenshot", screenshot_menu },
+        { "󰆍  terminal", terminal },
+        { "󰉋  files", "dolphin" },
+        { "󰍉  launcher", later("rofi -theme ~/.config/awesome/rofi.rasi -show drun -show-icons") },
+        { "󰖯  window switcher", later("rofi -theme ~/.config/awesome/rofi.rasi -show window") },
+        { "󰅌  clipboard history", later("~/.config/awesome/clip.sh pick") },
+        { "󰞅  emoji picker", later([[rofimoji --selector-args="-theme $HOME/.config/awesome/rofi.rasi -no-show-icons -sort -sorting-method fzf -theme-str 'listview { columns: 2; }'"]]) },
+        { "󰐥  power menu", later("rofi -theme ~/.config/awesome/rofi.rasi -show p -modi p:rofi-power-menu -no-show-icons") },
         { colors.is_material() and "󰸌  Material You: on (switch off)" or "󰸌  Material You: off (switch on)",
           function() colors.toggle() end },
     }
@@ -73,20 +75,81 @@ end
 
 local M = {}
 local current
+local open = false
+local backdrops = setmetatable({}, { __mode = "k" })
 
-function M:hide()
-    if current then current:hide() end
+local function hide_backdrops()
+    for _, w in pairs(backdrops) do
+        w.visible = false
+    end
 end
 
-function M:show(args)
-    if current then current:hide() end
-    current = build()
+local function show_backdrops()
+    for s in screen do
+        local w = backdrops[s]
+        if not w then
+            -- type = "toolbar" avoids picom shadows, blur, and animations while catching
+            -- pointer hover and outside clicks across the entire screen (including the panel).
+            w = wibox({
+                screen = s,
+                bg = "#00000000",
+                ontop = true,
+                visible = false,
+                type = "toolbar",
+            })
+            w:buttons(gears.table.join(
+                awful.button({}, 1, function() M:hide() end),
+                awful.button({}, 2, function() M:hide() end),
+                awful.button({}, 3, function() M:hide() end),
+                awful.button({}, 4, function() M:hide() end),
+                awful.button({}, 5, function() M:hide() end)
+            ))
+            backdrops[s] = w
+        end
+        local g = s.geometry
+        w.x, w.y, w.width, w.height = g.x, g.y, g.width, g.height
+        w.visible = true
+    end
+end
+
+function M.is_open()
+    return open
+end
+
+function M:hide()
+    local was_open = open
+    open = false
+    hide_backdrops()
+    local c = current
+    current = nil
+    if c then c:hide() end
+    if was_open then awesome.emit_signal("menu::closed") end
+end
+
+local function open_menu(menu_obj, args)
+    M:hide()
+    open = true
+    awesome.emit_signal("popups::hide")
+    awesome.emit_signal("menu::opened")
+    show_backdrops()
+    current = menu_obj
+    if current.wibox then
+        current.wibox:connect_signal("property::visible", function(w)
+            if not w.visible and current and current.wibox == w then
+                M:hide()
+            end
+        end)
+    end
     current:show(args)
 end
 
+function M:show(args)
+    open_menu(build(), args)
+end
+
 function M:toggle(args)
-    if current and current.wibox and current.wibox.visible then
-        current:hide()
+    if open then
+        M:hide()
     else
         self:show(args)
     end
@@ -95,12 +158,11 @@ end
 -- Per-client right-click context menu (used by tasklist and Mod+Alt+RMB)
 function M:show_client(c, args)
     if not c or not c.valid then return end
-    if current then current:hide() end
     local move_tags = {}
     local s = c.screen or awful.screen.focused()
     for i, t in ipairs(s.tags) do
         move_tags[#move_tags + 1] = {
-            "Workspace " .. (t.name or i),
+            "󰓩  Workspace " .. (t.name or i),
             function()
                 if not c.valid then return end
                 c:move_to_tag(t)
@@ -110,46 +172,66 @@ function M:show_client(c, args)
             end,
         }
     end
+    local function trunc(str, n)
+        if utf8 and utf8.len(str) and utf8.len(str) > n then
+            return str:sub(1, utf8.offset(str, n + 1) - 1) .. "…"
+        end
+        return str
+    end
+    local win_items = {}
+    for _, cl in ipairs(client.get()) do
+        if cl.valid then
+            local title = trunc(cl.name or cl.class or "Window", 28)
+            win_items[#win_items + 1] = {
+                (cl.minimized and "󰖰  " or "󰖯  ") .. title,
+                function()
+                    if not cl.valid then return end
+                    local t = cl.first_tag
+                    if t then t:view_only() end
+                    cl.minimized = false
+                    client.focus = cl
+                    cl:raise()
+                end,
+            }
+        end
+    end
     local items = {
-        { c.minimized and "restore" or "minimize", function()
+        { c.minimized and "󰖯  restore" or "󰖰  minimize", function()
             if not c.valid then return end
             c.minimized = not c.minimized
             if not c.minimized then client.focus = c; c:raise() end
         end },
-        { c.floating and "tile window" or "float window", function()
+        { c.floating and "󰕬  tile window" or "󰖲  float window", function()
             if c.valid then c.floating = not c.floating end
         end },
-        { c.fullscreen and "exit fullscreen" or "fullscreen", function()
+        { c.fullscreen and "󰊔  exit fullscreen" or "󰊓  fullscreen", function()
             if c.valid then c.fullscreen = not c.fullscreen; c:raise() end
         end },
-        { c.ontop and "unpin on top" or "keep on top", function()
+        { c.ontop and "󰐄  unpin on top" or "󰐃  keep on top", function()
             if c.valid then c.ontop = not c.ontop end
         end },
-        { c.sticky and "unstick" or "sticky (all workspaces)", function()
+        { c.sticky and "󰆟  unstick" or "󰆞  sticky (all workspaces)", function()
             if c.valid then c.sticky = not c.sticky end
         end },
-        { "promote to master", function()
+        { "󰁝  promote to master", function()
             if c.valid then c:swap(awful.client.getmaster()) end
         end },
-        { "center window", function()
+        { "󰆾  center window", function()
             if not c.valid then return end
             c.floating = true
             awful.placement.centered(c, { honor_workarea = true })
         end },
-        { "move to workspace", move_tags },
-        { "all windows...", function() awful.menu.client_list({ theme = { width = 260 } }) end },
-        { "close", function() if c.valid then c:kill() end end },
-        { "force kill", function() if c.valid and c.pid then awful.spawn({ "kill", "-9", tostring(c.pid) }) end end },
+        { "󰓩  move to workspace", move_tags },
+        { "󰕴  all windows...", win_items },
+        { "󰅖  close", function() if c.valid then c:kill() end end },
+        { "󰚌  force kill", function() if c.valid and c.pid then awful.spawn({ "kill", "-9", tostring(c.pid) }) end end },
     }
-    current = awful.menu({ items = items })
-    current:show(args)
+    open_menu(awful.menu({ items = items }), args)
 end
 
 -- Custom menu helper (e.g. clock right-click actions)
 function M:show_custom(items, args)
-    if current then current:hide() end
-    current = awful.menu({ items = items })
-    current:show(args)
+    open_menu(awful.menu({ items = items }), args)
 end
 
 return M

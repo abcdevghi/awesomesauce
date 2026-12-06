@@ -33,7 +33,15 @@ local esc = gears.string.xml_escape
 -- Helpers ---------------------------------------------------------------
 local function bind(w, map)
     local b = {}
-    for n, fn in pairs(map) do b[#b + 1] = awful.button({}, n, fn) end
+    for n, fn in pairs(map) do
+        b[#b + 1] = awful.button({}, n, function(...)
+            if mainmenu.is_open() then
+                mainmenu:hide()
+                return
+            end
+            fn(...)
+        end)
+    end
     w:buttons(b)
     return w
 end
@@ -71,7 +79,21 @@ local function step_tag(s, d)
 end
 
 local function tip(objects, text_fn)
-    return awful.tooltip({ objects = objects, timer_function = text_fn, delay_show = 0.5 })
+    local tt = awful.tooltip({
+        objects = objects,
+        timer_function = function()
+            if mainmenu.is_open() then return nil end
+            return text_fn()
+        end,
+        delay_show = 0.5,
+    })
+    awesome.connect_signal("menu::opened", function()
+        for _, obj in ipairs(objects) do
+            obj:emit_signal("mouse::leave")
+        end
+        if tt.visible ~= nil then tt.visible = false end
+    end)
+    return tt
 end
 
 -- Focus history: the most recently focused client represents its workspace
@@ -178,8 +200,9 @@ local function update_tag(self, t)
         self._letter = self:get_children_by_id("letter")[1]
         self._f = t.selected and 1 or 0
         self._h = 0
-        self:connect_signal("mouse::enter", function() animate_hover(self, 1) end)
+        self:connect_signal("mouse::enter", function() if not mainmenu.is_open() then animate_hover(self, 1) end end)
         self:connect_signal("mouse::leave", function() animate_hover(self, 0) end)
+        awesome.connect_signal("menu::opened", function() animate_hover(self, 0) end)
     end
     local c = pick_client(t)
     self._occupied = c ~= nil
@@ -324,8 +347,9 @@ return function(s)
     })
     tip({ launcher }, function() return "Launcher (RMB: menu · MMB: terminal)" end)
 
-    launcher:connect_signal("mouse::enter", function() popups.util.fade(launcher_bg, HOVER) end)
+    launcher:connect_signal("mouse::enter", function() if not mainmenu.is_open() then popups.util.fade(launcher_bg, HOVER) end end)
     launcher:connect_signal("mouse::leave", function() popups.util.fade(launcher_bg, ZEBRA_A) end)
+    awesome.connect_signal("menu::opened", function() popups.util.fade(launcher_bg, ZEBRA_A) end)
 
     s.promptbox = awful.widget.prompt()
 
@@ -334,12 +358,14 @@ return function(s)
         filter = awful.widget.taglist.filter.all,
         buttons = gears.table.join(
             awful.button({}, 1, function(t)
+                if mainmenu.is_open() then mainmenu:hide(); return end
                 local was_selected = t.selected
                 t:view_only()
                 local c = client.focus
                 if was_selected and c and c.first_tag == t then start_icon_drag(c) end
             end),
             awful.button({ "Mod4" }, 1, function(t)
+                if mainmenu.is_open() then mainmenu:hide(); return end
                 local c = client.focus
                 if c then
                     c:move_to_tag(t)
@@ -349,12 +375,25 @@ return function(s)
                 end
             end),
             awful.button({}, 2, function(t)
+                if mainmenu.is_open() then mainmenu:hide(); return end
                 if client.focus then client.focus:move_to_tag(t) end
             end),
-            awful.button({}, 3, awful.tag.viewtoggle),
-            awful.button({ "Mod4" }, 3, function(t) if client.focus then client.focus:toggle_tag(t) end end),
-            awful.button({}, 4, function() step_tag(s, -1) end),
-            awful.button({}, 5, function() step_tag(s, 1) end)
+            awful.button({}, 3, function(t)
+                if mainmenu.is_open() then mainmenu:hide(); return end
+                awful.tag.viewtoggle(t)
+            end),
+            awful.button({ "Mod4" }, 3, function(t)
+                if mainmenu.is_open() then mainmenu:hide(); return end
+                if client.focus then client.focus:toggle_tag(t) end
+            end),
+            awful.button({}, 4, function()
+                if mainmenu.is_open() then mainmenu:hide(); return end
+                step_tag(s, -1)
+            end),
+            awful.button({}, 5, function()
+                if mainmenu.is_open() then mainmenu:hide(); return end
+                step_tag(s, 1)
+            end)
         ),
         layout = { spacing = dpi(2), layout = wibox.layout.fixed.horizontal },
         widget_template = {
@@ -389,18 +428,29 @@ return function(s)
         filter = awful.widget.tasklist.filter.currenttags,
         buttons = gears.table.join(
             awful.button({}, 1, function(c)
+                if mainmenu.is_open() then mainmenu:hide(); return end
                 if c == client.focus then
                     c.minimized = true
                 else
                     c:emit_signal("request::activate", "tasklist", { raise = true })
                 end
             end),
-            awful.button({}, 2, function(c) c:kill() end),
+            awful.button({}, 2, function(c)
+                if mainmenu.is_open() then mainmenu:hide(); return end
+                c:kill()
+            end),
             awful.button({}, 3, function(c)
+                if mainmenu.is_open() then mainmenu:hide(); return end
                 mainmenu:show_client(c)
             end),
-            awful.button({}, 4, function() awful.client.focus.byidx(1) end),
-            awful.button({}, 5, function() awful.client.focus.byidx(-1) end)
+            awful.button({}, 4, function()
+                if mainmenu.is_open() then mainmenu:hide(); return end
+                awful.client.focus.byidx(1)
+            end),
+            awful.button({}, 5, function()
+                if mainmenu.is_open() then mainmenu:hide(); return end
+                awful.client.focus.byidx(-1)
+            end)
         ),
         source = function()
             local f = client.focus
@@ -432,11 +482,7 @@ return function(s)
                 self._client = c
                 self:get_children_by_id("clienticon")[1].client = c
                 self:get_children_by_id("text_role")[1].visible = (c == client.focus)
-                awful.tooltip({
-                    objects = { self },
-                    timer_function = function() return (self._client and self._client.valid) and (self._client.name or "") or "" end,
-                    delay_show = 0.5,
-                })
+                tip({ self }, function() return (self._client and self._client.valid) and (self._client.name or "") or "" end)
             end,
             update_callback = function(self, c)
                 self._client = c
@@ -455,8 +501,9 @@ return function(s)
         local b = { outer = outer, bg = bgc, color = bgc.bg }
         blocks[#blocks + 1] = b
         by_outer[outer] = b
-        outer:connect_signal("mouse::enter", function() if not b.active then popups.util.fade(bgc, HOVER) end end)
+        outer:connect_signal("mouse::enter", function() if not b.active and not mainmenu.is_open() then popups.util.fade(bgc, HOVER) end end)
         outer:connect_signal("mouse::leave", function() if not b.active then popups.util.fade(bgc, b.color) end end)
+        awesome.connect_signal("menu::opened", function() if not b.active then popups.util.fade(bgc, b.color) end end)
         return outer
     end
     local function restripe()
@@ -499,7 +546,7 @@ return function(s)
             [2] = function() mon.popup.toggle(s) end,
             [3] = rmb_cmd and run(rmb_cmd) or nil,
         })
-        b:connect_signal("mouse::enter", function() mon.popup.hover_show(s) end)
+        b:connect_signal("mouse::enter", function() if not mainmenu.is_open() then mon.popup.hover_show(s) end end)
         b:connect_signal("mouse::leave", function() mon.popup.hover_hide() end)
         return b
     end
@@ -574,9 +621,9 @@ return function(s)
         [2] = function() copy_clip(os.date("%Y-%m-%d %H:%M:%S"), "timestamp") end,
         [3] = function()
             mainmenu:show_custom({
-                { "Copy ISO date/time", function() copy_clip(os.date("%Y-%m-%d %H:%M:%S"), "ISO timestamp") end },
-                { "Copy Unix epoch", function() copy_clip(tostring(os.time()), "Unix epoch") end },
-                { clock_24h and "Switch to 12-hour clock" or "Switch to 24-hour clock", function()
+                { "󰅍  Copy ISO date/time", function() copy_clip(os.date("%Y-%m-%d %H:%M:%S"), "ISO timestamp") end },
+                { "󰔚  Copy Unix epoch", function() copy_clip(tostring(os.time()), "Unix epoch") end },
+                { clock_24h and "󰥔  Switch to 12-hour clock" or "󰥔  Switch to 24-hour clock", function()
                     clock_24h = not clock_24h
                     clock.format = clock_24h and "%a %d/%m/%y %T" or "%a %d/%m/%y %I:%M:%S %p"
                 end },
@@ -645,10 +692,10 @@ return function(s)
     -- Mod+scroll over the bar: switch workspace; Mod+Ctrl+scroll: send window
     local kb = require("keybinds")
     s.wibar:buttons(gears.table.join(
-        awful.button({ "Mod4" }, 4, kb.go(-1)),
-        awful.button({ "Mod4" }, 5, kb.go(1)),
-        awful.button({ "Mod4", "Control" }, 4, kb.send(-1)),
-        awful.button({ "Mod4", "Control" }, 5, kb.send(1))
+        awful.button({ "Mod4" }, 4, function() if mainmenu.is_open() then mainmenu:hide(); return end; kb.go(-1)() end),
+        awful.button({ "Mod4" }, 5, function() if mainmenu.is_open() then mainmenu:hide(); return end; kb.go(1)() end),
+        awful.button({ "Mod4", "Control" }, 4, function() if mainmenu.is_open() then mainmenu:hide(); return end; kb.send(-1)() end),
+        awful.button({ "Mod4", "Control" }, 5, function() if mainmenu.is_open() then mainmenu:hide(); return end; kb.send(1)() end)
     ))
 
     require("corners")(s, BAR_TOTAL)

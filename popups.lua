@@ -186,6 +186,9 @@ local function pct_of(s) return tonumber((s or ""):match("%d+")) or 0 end
 
 -- Popup manager ---------------------------------------------------------
 local registry = {}
+local menu_open = false
+awesome.connect_signal("menu::opened", function() menu_open = true end)
+awesome.connect_signal("menu::closed", function() menu_open = false end)
 
 local function hide_all(except)
     for _, p in ipairs(registry) do
@@ -253,6 +256,7 @@ local function new_popup(content, on_show, margin)
 
     -- Hover shows the popup; a click pins it open; a second click closes it.
     function self.hover_show(s, anchor)
+        if menu_open then return end
         -- a regular (clicked or pinned) popup that is open blocks hover popups
         for _, p in ipairs(registry) do
             if p ~= self and p.popup.visible and not p.hover_open then return end

@@ -73,7 +73,7 @@ theme.tasklist_fg_urgent   = crust
 
 -- awful.menu
 theme.menu_height       = 24
-theme.menu_width        = 200
+theme.menu_width        = 240
 theme.menu_bg_normal    = mantle .. string.format("%02x", math.floor(255 * theme.popup_opacity + 0.5))
 theme.menu_fg_normal    = text
 theme.menu_bg_focus     = sapphire .. ACC_A
