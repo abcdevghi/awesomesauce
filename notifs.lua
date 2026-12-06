@@ -146,7 +146,8 @@ end
 
 function M.toggle_dnd()
     local was = M.is_dnd()
-    if was then naughty.resume() else naughty.suspend() end
+    if was and naughty.resume then naughty.resume()
+    elseif not was and naughty.suspend then naughty.suspend() end
     M.dnd = not was
     changed()
 end
@@ -407,6 +408,13 @@ local function row(rec)
     end)
     local f = fader(card)
     faders[rec] = f
+    P.bind(card, {
+        [2] = function() fade_out({ faders[rec] }, function() remove(rec) end) end,
+        [3] = function()
+            local clip_txt = (rec.title ~= "" and (rec.title .. ": ") or "") .. msg
+            awful.spawn({ "sh", "-c", "printf '%s' \"$1\" | xclip -selection clipboard", "sh", clip_txt })
+        end,
+    })
     return f
 end
 
@@ -451,6 +459,8 @@ awesome.connect_signal("notifs::toggle", function()
     popup.toggle(s, s.geometry.x + s.geometry.width - dpi(120))
 end)
 awesome.connect_signal("notifs::dnd", function() M.toggle_dnd() end)
+awesome.connect_signal("notifs::clear", clear_all)
+M.clear_all = clear_all
 
 update_widget()
 

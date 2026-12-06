@@ -40,5 +40,14 @@ return function(clientkeys, clientbuttons)
               c:geometry({ width = math.floor(wa.width * 0.6), height = math.floor(wa.height * 0.6) })
               awful.placement.centered(c, { honor_workarea = true })
           end },
+
+        -- Floating terminal (Mod+Shift+Return)
+        { rule_any = { class = { "float_term" }, instance = { "float_term" } },
+          properties = { floating = true },
+          callback = function(c)
+              local wa = c.screen.workarea
+              c:geometry({ width = math.floor(wa.width * 0.55), height = math.floor(wa.height * 0.55) })
+              awful.placement.centered(c, { honor_workarea = true })
+          end },
     }
 end

@@ -191,6 +191,26 @@ end
 popup = P.new_popup(content, function() refresh() end)
 M.popup = popup
 
+function M.toggle_wifi()
+    act({ "nmcli", "radio", "wifi", state.radio and "off" or "on" }, 1)
+end
+
+function M.summary()
+    for _, d in ipairs(state.devs) do
+        if d.type == "ethernet" and d.state == "connected" then
+            return string.format("Ethernet: %s (%s)", d.conn or "connected", d.dev or "")
+        end
+    end
+    local w = active_wifi()
+    if w then return string.format("Wi-Fi: %s (%d%%)", w.ssid, w.signal) end
+    return state.radio and "Wi-Fi: disconnected" or "Wi-Fi: disabled"
+end
+
+awesome.connect_signal("network::toggle", function()
+    local s = awful.screen.focused()
+    popup.toggle(s, s.geometry.x + s.geometry.width - dpi(100))
+end)
+
 gears.timer({ timeout = 10, autostart = true, call_now = true, callback = refresh })
 
 return M

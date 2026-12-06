@@ -6,7 +6,7 @@
 # A second capture would see the first one's toast and overwrite the screenshot.
 # (No file lock: xclip stays alive to serve the clipboard and would keep a lock forever.)
 stamp="${XDG_RUNTIME_DIR:-/tmp}/screenshot.stamp"
-pgrep -x scrot -z >/dev/null && exit 0
+pgrep -x scrot >/dev/null && exit 0
 now=$(date +%s%N)
 last=$(cat "$stamp" 2>/dev/null || echo 0)
 [ $(( (now - last) / 1000000 )) -lt 1200 ] && exit 0

@@ -8,7 +8,7 @@ local cairo = require("lgi").cairo
 
 local SIZE = (beautiful.window_radius or 10) + 2
 -- the pieces under the bar share the popup opacity; the four screen-corner pieces stay pure black
-local TOP_COLOR = beautiful.bg_normal .. string.format("%02x", math.floor(255 * (beautiful.popup_opacity or 0.5) + 0.5))
+local TOP_COLOR = (beautiful.bg_normal or "#1e1e2e") .. string.format("%02x", math.floor(255 * (beautiful.popup_opacity or 0.5) + 0.5))
 local BLACK = "#000000"
 
 local function piece(s, x, y, color, fx, fy)

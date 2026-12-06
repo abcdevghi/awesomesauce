@@ -117,4 +117,14 @@ function M.adjust(c, dx, dy)
     return true
 end
 
+-- Reset split ratios for all tiled windows on a screen back to 50/50
+function M.reset(s)
+    s = s or awful.screen.focused()
+    if not s then return end
+    for _, c in ipairs(s.tiled_clients or awful.client.tiled(s)) do
+        ratio[c] = nil
+    end
+    awful.layout.arrange(s)
+end
+
 return M

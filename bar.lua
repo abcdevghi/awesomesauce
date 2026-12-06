@@ -24,10 +24,10 @@ local RADIUS = dpi(beautiful.bar_radius or 10)
 -- Bar backgrounds are translucent (theme.ui_opacity); text and icons stay solid
 local ALPHA = string.format("%02x", math.floor(255 * (beautiful.ui_opacity or 0.9) + 0.5))
 local function tr(c) return (type(c) == "string" and #c == 7) and (c .. ALPHA) or c end
-local BAR_BG = tr(beautiful.bg_normal)
-local ZEBRA_A = tr(beautiful.zebra_a or beautiful.bg_normal)
-local ZEBRA_B = tr(beautiful.zebra_b or beautiful.bg_normal)
-local HOVER = tr(beautiful.popup_hover2 or beautiful.bg_minimize)
+local BAR_BG = tr(beautiful.bg_normal or "#1e1e2e")
+local ZEBRA_A = tr(beautiful.zebra_a or beautiful.bg_normal or "#262637")
+local ZEBRA_B = tr(beautiful.zebra_b or beautiful.bg_normal or "#181825")
+local HOVER = tr(beautiful.popup_hover2 or beautiful.bg_minimize or "#45475a")
 local esc = gears.string.xml_escape
 
 -- Helpers ---------------------------------------------------------------
@@ -101,13 +101,13 @@ local mix = popups.util.mix
 
 local ACC_ALPHA = "ff" -- accent fills are opaque
 local function tra(c) return (type(c) == "string" and #c == 7) and (c .. ACC_ALPHA) or c end
-local PILL_EMPTY = beautiful.bg_normal .. "00" -- same colour as the bar, fully transparent
+local PILL_EMPTY = (beautiful.bg_normal or "#1e1e2e") .. "00" -- same colour as the bar, fully transparent
 local PILL_OCC = tr(beautiful.pill_occupied or "#313244")
-local PILL_ACTIVE = tra(beautiful.bg_focus)
-local PILL_URGENT = tra(beautiful.bg_urgent)
-local PILL_HOVER = tr(beautiful.popup_hover2 or beautiful.bg_minimize)
-local TEXT = beautiful.fg_normal
-local ON_ACTIVE = beautiful.fg_focus
+local PILL_ACTIVE = tra(beautiful.bg_focus or "#74c7ec")
+local PILL_URGENT = tra(beautiful.bg_urgent or "#f38ba8")
+local PILL_HOVER = tr(beautiful.popup_hover2 or beautiful.bg_minimize or "#45475a")
+local TEXT = beautiful.fg_normal or "#cdd6f4"
+local ON_ACTIVE = beautiful.fg_focus or "#11111b"
 
 local function paint(self)
     local base = self._occupied and PILL_OCC or PILL_EMPTY
@@ -299,6 +299,15 @@ awesome.connect_signal("tray::toggle", function()
 end)
 awesome.connect_signal("systray::update", tray_update)
 
+awesome.connect_signal("popups::vol_toggle", function()
+    local sc = awful.screen.focused()
+    popups.vol.popup.toggle(sc, sc.geometry.x + sc.geometry.width - dpi(180))
+end)
+awesome.connect_signal("popups::calendar_toggle", function()
+    local sc = awful.screen.focused()
+    popups.calendar.popup.toggle(sc, sc.geometry.x + sc.geometry.width - dpi(90))
+end)
+
 -- Per-screen bar --------------------------------------------------------
 return function(s)
     -- Launcher (fixed width so the glyph is never clipped)
@@ -308,10 +317,12 @@ return function(s)
     local launcher, launcher_bg = seg(launcher_icon, { bg = ZEBRA_A, shape = cap(true, false, false, true), left = GAP })
     bind(launcher, {
         [1] = run("rofi -theme ~/.config/awesome/rofi.rasi -show drun -show-icons"),
+        [2] = run("kitty"),
         [3] = function()
             mainmenu:toggle({ coords = { x = s.geometry.x, y = s.geometry.y + BAR_TOTAL } })
         end,
     })
+    tip({ launcher }, function() return "Launcher (RMB: menu · MMB: terminal)" end)
 
     launcher:connect_signal("mouse::enter", function() popups.util.fade(launcher_bg, HOVER) end)
     launcher:connect_signal("mouse::leave", function() popups.util.fade(launcher_bg, ZEBRA_A) end)
@@ -336,6 +347,9 @@ return function(s)
                     client.focus = c
                     c:raise()
                 end
+            end),
+            awful.button({}, 2, function(t)
+                if client.focus then client.focus:move_to_tag(t) end
             end),
             awful.button({}, 3, awful.tag.viewtoggle),
             awful.button({ "Mod4" }, 3, function(t) if client.focus then client.focus:toggle_tag(t) end end),
@@ -382,8 +396,8 @@ return function(s)
                 end
             end),
             awful.button({}, 2, function(c) c:kill() end),
-            awful.button({}, 3, function()
-                awful.menu.client_list({ theme = { width = dpi(260) } })
+            awful.button({}, 3, function(c)
+                mainmenu:show_client(c)
             end),
             awful.button({}, 4, function() awful.client.focus.byidx(1) end),
             awful.button({}, 5, function() awful.client.focus.byidx(-1) end)
@@ -415,12 +429,18 @@ return function(s)
             id = "background_role",
             widget = wibox.container.background,
             create_callback = function(self, c)
+                self._client = c
                 self:get_children_by_id("clienticon")[1].client = c
                 self:get_children_by_id("text_role")[1].visible = (c == client.focus)
-                awful.tooltip({ objects = { self }, timer_function = function() return c.name or "" end,
-                                delay_show = 0.5 })
+                awful.tooltip({
+                    objects = { self },
+                    timer_function = function() return (self._client and self._client.valid) and (self._client.name or "") or "" end,
+                    delay_show = 0.5,
+                })
             end,
             update_callback = function(self, c)
+                self._client = c
+                self:get_children_by_id("clienticon")[1].client = c
                 self:get_children_by_id("text_role")[1].visible = (c == client.focus)
             end,
         },
@@ -456,6 +476,7 @@ return function(s)
         widget = wibox.container.margin,
     }), {
         [1] = function() media.popup.toggle(s) end,
+        [2] = run("playerctl next"),
         [3] = run("playerctl play-pause"),
         [4] = run("playerctl volume 0.05+"),
         [5] = run("playerctl volume 0.05-"),
@@ -470,17 +491,26 @@ return function(s)
         restripe()
     end)
 
-    -- System monitors: graph on hover, click pins it open
-    local function monitor_block(mon)
+    -- System monitors: graph on hover, click pins it open, right-click opens TUI monitor
+    local function monitor_block(mon, rmb_cmd)
         local b = block(pad(mon.widget))
-        bind(b, { [1] = function() mon.popup.click(s) end })
+        bind(b, {
+            [1] = function() mon.popup.click(s) end,
+            [2] = function() mon.popup.toggle(s) end,
+            [3] = rmb_cmd and run(rmb_cmd) or nil,
+        })
         b:connect_signal("mouse::enter", function() mon.popup.hover_show(s) end)
         b:connect_signal("mouse::leave", function() mon.popup.hover_hide() end)
         return b
     end
-    local cpu_block = monitor_block(popups.cpu)
-    local gpu_block = monitor_block(popups.gpu)
-    local mem_block = monitor_block(popups.mem)
+    local sys_mon_cmd = "kitty -e sh -c 'command -v btop >/dev/null && exec btop || (command -v htop >/dev/null && exec htop || exec top)'"
+    local gpu_mon_cmd = "kitty -e sh -c 'command -v nvtop >/dev/null && exec nvtop || exec watch -n1 nvidia-smi'"
+    local cpu_block = monitor_block(popups.cpu, sys_mon_cmd)
+    local gpu_block = monitor_block(popups.gpu, gpu_mon_cmd)
+    local mem_block = monitor_block(popups.mem, sys_mon_cmd)
+    tip({ cpu_block }, function() return "CPU monitor (LMB: pin · RMB: btop/htop)" end)
+    tip({ gpu_block }, function() return "GPU monitor (LMB: pin · RMB: nvtop/nvidia-smi)" end)
+    tip({ mem_block }, function() return "Memory monitor (LMB: pin · RMB: btop/htop)" end)
 
     local function sink(args)
         return function()
@@ -494,18 +524,23 @@ return function(s)
         [4] = sink({ "wpctl", "set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", "5%+" }),
         [5] = sink({ "wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", "5%-" }),
     })
+    tip({ vol_block }, function() return "Audio: " .. (popups.vol.widget.text or "") .. " (RMB: pavucontrol · MMB: mute)" end)
 
     local notif_block = bind(block(pad(wibox.widget({ notifs.widget, strategy = "min", width = dpi(26),
         widget = wibox.container.constraint }))), {
         [1] = function() notifs.popup.toggle(s) end,
+        [2] = function() notifs.clear_all() end,
+        [3] = function() notifs.toggle_dnd() end,
     })
-    tip({ notif_block }, function() return notifs.summary() end)
+    tip({ notif_block }, function() return notifs.summary() .. " (RMB: toggle DND · MMB: clear)" end)
 
     local net_block = bind(block(pad(wibox.widget({ network.widget, strategy = "min", width = dpi(26),
         widget = wibox.container.constraint }))), {
         [1] = function() network.popup.toggle(s) end,
+        [2] = function() network.toggle_wifi() end,
         [3] = run("nm-connection-editor"),
     })
+    tip({ net_block }, function() return network.summary() .. " (RMB: editor · MMB: toggle Wi-Fi)" end)
 
     -- Tray button (shown only while some app has a tray icon); opens the dropdown
     local tray_btn
@@ -527,20 +562,40 @@ return function(s)
         tray_btn.visible = false
     end
 
+    local clock_24h = true
     local clock = wibox.widget.textclock("%a %d/%m/%y %T", 1)
+    local function copy_clip(val, label)
+        awful.spawn.easy_async({ "sh", "-c", "printf '%s' \"$1\" | xclip -selection clipboard", "sh", val }, function()
+            awful.spawn({ "notify-send", "Clock", "Copied " .. label .. ": " .. val })
+        end)
+    end
     local clock_block = bind(block(pad(clock)), {
         [1] = function() popups.calendar.popup.toggle(s) end,
+        [2] = function() copy_clip(os.date("%Y-%m-%d %H:%M:%S"), "timestamp") end,
+        [3] = function()
+            mainmenu:show_custom({
+                { "Copy ISO date/time", function() copy_clip(os.date("%Y-%m-%d %H:%M:%S"), "ISO timestamp") end },
+                { "Copy Unix epoch", function() copy_clip(tostring(os.time()), "Unix epoch") end },
+                { clock_24h and "Switch to 12-hour clock" or "Switch to 24-hour clock", function()
+                    clock_24h = not clock_24h
+                    clock.format = clock_24h and "%a %d/%m/%y %T" or "%a %d/%m/%y %I:%M:%S %p"
+                end },
+            })
+        end,
     })
-    tip({ clock_block }, function() return os.date("%A, %d %B %Y") end)
+    tip({ clock_block }, function() return os.date("%A, %d %B %Y") .. " (RMB: clock menu · MMB: copy)" end)
 
-    -- Power: rofi power menu (the glyph gets a fixed centred box so it is never clipped)
+    -- Power: rofi power menu (RMB: lock screen, MMB: reload awesome)
     local power_icon = wibox.widget({
         text = "󰐥", halign = "center", forced_width = dpi(26), widget = wibox.widget.textbox,
     })
     local power_block = bind(block(pad(power_icon, 4, 4),
         { shape = cap(false, true, true, false), right = GAP }), {
         [1] = run("rofi -theme ~/.config/awesome/rofi.rasi -show p -modi p:rofi-power-menu -no-show-icons"),
+        [2] = awesome.restart,
+        [3] = run("i3lock"),
     })
+    tip({ power_block }, function() return "Power menu (RMB: lock · MMB: restart awesome)" end)
 
     local right = wibox.layout.fixed.horizontal()
     for _, b in ipairs({ media_block, cpu_block, gpu_block, mem_block, vol_block, notif_block, net_block }) do

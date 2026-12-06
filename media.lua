@@ -30,9 +30,14 @@ end
 -- Cava + progress line (drawn behind / on top of the pill content) ------
 local bars = {}
 local cava_w = wibox.widget.base.make_widget()
-local AR = tonumber(C.accent:sub(2, 3), 16) / 255
-local AG = tonumber(C.accent:sub(4, 5), 16) / 255
-local AB = tonumber(C.accent:sub(6, 7), 16) / 255
+local function parse_rgb(hex, fallback)
+    if type(hex) ~= "string" or not hex:match("^#%x%x%x%x%x%x") then hex = fallback end
+    return tonumber(hex:sub(2, 3), 16) / 255,
+           tonumber(hex:sub(4, 5), 16) / 255,
+           tonumber(hex:sub(6, 7), 16) / 255
+end
+local ACCENT = (type(C.accent) == "string" and C.accent:match("^#%x%x%x%x%x%x")) and C.accent or "#74c7ec"
+local AR, AG, AB = parse_rgb(ACCENT, "#74c7ec")
 
 function cava_w:fit() return 0, 0 end -- size comes from the pill content
 
@@ -51,7 +56,7 @@ function cava_w:draw(_, cr, w, h)
     end
     if st.length > 0 then
         local frac = math.min(1, math.max(0, st.pos / st.length))
-        cr:set_source(gears.color(C.accent))
+        cr:set_source(gears.color(ACCENT))
         cr:rectangle(0, 0, w * frac, 1)
         cr:fill()
     end
@@ -503,7 +508,7 @@ do
     end)
 end
 
-function M.active() return st.status ~= "" end
+function M.active() return st.status ~= "" and (st.title ~= "" or st.artist ~= "") end
 function M.text()
     local t = (st.artist ~= "" and (st.artist .. " - ") or "") .. st.title
     return t ~= "" and t or "No player"

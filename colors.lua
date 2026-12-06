@@ -55,10 +55,15 @@ function M.palette()
         local ok, t = false, nil
         if chunk then ok, t = pcall(chunk) end
         if ok and type(t) == "table" then
-            for k, v in pairs(t) do p[k] = v end
+            for k, v in pairs(t) do
+                if CATPPUCCIN[k] and type(v) == "string" and v:match("^#%x%x%x%x%x%x$") then
+                    p[k] = v
+                end
+            end
         end
     end
     -- rofi reads its colours from a generated file (imported by rofi.rasi)
+    gears.filesystem.make_parent_directories(ROFI_FILE)
     write(ROFI_FILE, string.format([[* {
     bg:      %sCC;
     bg-alt:  %sCC;
@@ -77,18 +82,23 @@ local function notify(msg)
     awful.spawn({ "notify-send", "-u", "critical", "Material You", msg })
 end
 
--- Run matugen on the nitrogen wallpaper and save the palette; cb(true) on success
+-- Run matugen on the nitrogen/feh wallpaper and save the palette; cb(true) on success
 local function generate(cb)
     local parts = {}
     for _, k in ipairs(KEYS) do parts[#parts + 1] = 'c("' .. k[2] .. '")' end
-    local prog = 'def c($n): (.colors.dark[$n] // .colors[$n].dark // .colors[$n].default); ['
+    -- Supports matugen v2 (.colors.dark[$n]), v3 (.colors[$n].dark), and v4 (.colors[$n].dark.color)
+    local prog = 'def val($x): if ($x | type) == "object" then ($x.color // $x.hex // empty) else $x end; '
+        .. 'def c($n): val(.colors.dark[$n] // .colors[$n].dark // .colors[$n].default // .colors[$n]); ['
         .. table.concat(parts, ", ") .. "] | @tsv"
     local script = [[
-wp=$(awk -F= '/^file=/{print $2; exit}' "$HOME/.config/nitrogen/bg-saved.cfg" 2>/dev/null)
-[ -f "$wp" ] || exit 1
+wp=$(awk -F= '/^file=/{gsub(/\r/, "", $2); print $2; exit}' "$HOME/.config/nitrogen/bg-saved.cfg" 2>/dev/null)
+if [ ! -f "$wp" ] && [ -f "$HOME/.fehbg" ]; then
+  wp=$(sed -n "s/.*'\([^']*\)'.*/\1/p" "$HOME/.fehbg" | head -n1)
+fi
+[ -f "$wp" ] || { echo "__NO_WALLPAPER__" >&2; exit 1; }
 matugen image "$wp" --dry-run --json hex -m dark 2>/dev/null | jq -r "$1"
 ]]
-    awful.spawn.easy_async({ "sh", "-c", script, "sh", prog }, function(out)
+    awful.spawn.easy_async({ "sh", "-c", script, "sh", prog }, function(out, stderr)
         local vals = {}
         for v in (out:gsub("%s+$", "") .. "\t"):gmatch("([^\t]*)\t") do vals[#vals + 1] = v end
         local ok = #vals == #KEYS
@@ -98,17 +108,23 @@ matugen image "$wp" --dry-run --json hex -m dark 2>/dev/null | jq -r "$1"
             lines[#lines + 1] = string.format('    %s = "%s",', k[1], vals[i])
         end
         if not ok then
-            notify("Could not read the palette. Is matugen installed and a wallpaper set with nitrogen?")
+            if (stderr or ""):find("__NO_WALLPAPER__", 1, true) then
+                notify("No wallpaper found in nitrogen or ~/.fehbg.")
+            else
+                notify("Could not read matugen palette. Check that matugen and jq are installed.")
+            end
             cb(false)
             return
         end
         lines[#lines + 1] = "}"
+        gears.filesystem.make_parent_directories(PAL_FILE)
         write(PAL_FILE, table.concat(lines, "\n") .. "\n")
         cb(true)
     end)
 end
 
 function M.toggle()
+    gears.filesystem.make_parent_directories(MODE_FILE)
     if M.is_material() then
         write(MODE_FILE, "catppuccin")
         awesome.restart()

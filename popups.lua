@@ -13,21 +13,21 @@ local ACC_ALPHA = "ff" -- accent fills are opaque
 local function tra(c) return (type(c) == "string" and #c == 7) and (c .. ACC_ALPHA) or c end
 
 local C = {
-    bg      = tr(beautiful.popup_bg or beautiful.bg_normal),
-    fg      = beautiful.popup_fg or beautiful.fg_normal,
-    border  = beautiful.popup_border or beautiful.bg_focus,
-    row     = tr(beautiful.popup_row or beautiful.bg_normal),
-    hover   = tr(beautiful.popup_hover or beautiful.bg_minimize),
-    hover2  = tr(beautiful.popup_hover2 or beautiful.bg_minimize),
-    dim     = beautiful.popup_dim or beautiful.fg_normal,
-    accent  = beautiful.popup_accent or beautiful.bg_focus,
-    accent_bg = tra(beautiful.popup_accent or beautiful.bg_focus), -- accent as a background: translucent too
-    accent_fg = beautiful.fg_focus,
-    graph_a = tr(beautiful.graph_a or beautiful.bg_focus),
-    graph_b = tr(beautiful.graph_b or beautiful.bg_urgent),
-    graph_c = tr(beautiful.graph_c or beautiful.fg_normal),
-    warn    = beautiful.warn or "#f9e2af",
-    crit    = beautiful.bg_urgent or "#f38ba8",
+    bg        = tr(beautiful.popup_bg or beautiful.bg_normal or "#181825"),
+    fg        = beautiful.popup_fg or beautiful.fg_normal or "#cdd6f4",
+    border    = beautiful.popup_border or beautiful.bg_focus or "#74c7ec",
+    row       = tr(beautiful.popup_row or beautiful.bg_normal or "#1e1e2e"),
+    hover     = tr(beautiful.popup_hover or beautiful.bg_minimize or "#313244"),
+    hover2    = tr(beautiful.popup_hover2 or beautiful.bg_minimize or "#45475a"),
+    dim       = beautiful.popup_dim or beautiful.fg_normal or "#a6adc8",
+    accent    = beautiful.popup_accent or beautiful.bg_focus or "#74c7ec",
+    accent_bg = tra(beautiful.popup_accent or beautiful.bg_focus or "#74c7ec"), -- accent as a background
+    accent_fg = beautiful.fg_focus or "#11111b",
+    graph_a   = tr(beautiful.graph_a or beautiful.bg_focus or "#74c7ec"),
+    graph_b   = tr(beautiful.graph_b or beautiful.bg_urgent or "#f38ba8"),
+    graph_c   = tr(beautiful.graph_c or beautiful.fg_normal or "#a6e3a1"),
+    warn      = beautiful.warn or "#f9e2af",
+    crit      = beautiful.bg_urgent or "#f38ba8",
 }
 
 local BAR_H = dpi(24)
@@ -48,8 +48,10 @@ local function rounded(r)
     return function(cr, w, h) gears.shape.rounded_rect(cr, w, h, r or dpi(6)) end
 end
 
--- Smooth background changes (the same fade the workspace pill uses)
+local function hex7(x) return type(x) == "string" and (#x == 7 or #x == 9) and x:sub(1, 1) == "#" end
+
 local function mix(a, b, f)
+    if not hex7(a) or not hex7(b) then return b or a or "#1e1e2e" end
     local function rgba(h)
         local al = h:sub(8, 9)
         return tonumber(h:sub(2, 3), 16), tonumber(h:sub(4, 5), 16), tonumber(h:sub(6, 7), 16),
@@ -57,14 +59,13 @@ local function mix(a, b, f)
     end
     local ar, ag, ab, aa = rgba(a)
     local br, bg, bb, ba = rgba(b)
+    if not (ar and ag and ab and aa and br and bg and bb and ba) then return b end
     local function ch(x, y) return math.floor(x + (y - x) * f + 0.5) end
     if aa == 255 and ba == 255 then
         return string.format("#%02x%02x%02x", ch(ar, br), ch(ag, bg), ch(ab, bb))
     end
     return string.format("#%02x%02x%02x%02x", ch(ar, br), ch(ag, bg), ch(ab, bb), ch(aa, ba))
 end
-
-local function hex7(x) return type(x) == "string" and (#x == 7 or #x == 9) end
 
 local function fade(w, to, dur, to_fg)
     dur = dur or 0.13
@@ -542,6 +543,7 @@ local function read_saved()
 end
 
 local function save_value(v)
+    gears.filesystem.make_parent_directories(BRIGHT_FILE)
     local f = io.open(BRIGHT_FILE, "w")
     if f then f:write(tostring(v)); f:close() end
 end
@@ -553,23 +555,26 @@ local function ddc(args, cb)
     awful.spawn.easy_async(cmd, cb)
 end
 
+local function push_brightness(v)
+    v = math.max(0, math.min(100, math.floor(v + 0.5)))
+    bright_cache = v
+    save_value(v)
+    bright_pending = v
+    if bright_busy then return end
+    bright_busy = true
+    local function run()
+        local val = bright_pending
+        bright_pending = nil
+        ddc({ "setvcp", "10", tostring(val), "--noverify" }, function()
+            if bright_pending then run() else bright_busy = false end
+        end)
+    end
+    run()
+end
+
 local function build_brightness(cur)
     bright_box:reset()
-    bright_box:add(slider_row("󰃟", "󰃟", cur, false, function(v)
-        bright_cache = v
-        save_value(v)
-        bright_pending = v
-        if bright_busy then return end
-        bright_busy = true
-        local function run()
-            local val = bright_pending
-            bright_pending = nil
-            ddc({ "setvcp", "10", tostring(val), "--noverify" }, function()
-                if bright_pending then run() else bright_busy = false end
-            end)
-        end
-        run()
-    end, function() end))
+    bright_box:add(slider_row("󰃟", "󰃟", cur, false, push_brightness, function() end))
     reposition_visible()
 end
 
@@ -600,6 +605,13 @@ local function refresh_brightness()
     end)
 end
 
+awesome.connect_signal("brightness::adjust", function(delta)
+    bright_cache = bright_cache or read_saved() or 50
+    local next_v = math.max(0, math.min(100, bright_cache + (delta or 0)))
+    push_brightness(next_v)
+    build_brightness(next_v)
+end)
+
 vol_content:add(bright_box)
 vol_content:add(tabs_widget)
 vol_content:add(vol_body)
@@ -611,6 +623,7 @@ render_volume = function()
 
     if vtab == "out" then
         vol_body:add(heading("Output"))
+        if #vdata.sinks == 0 then vol_body:add(dim("No output devices found")) end
         for _, f in ipairs(vdata.sinks) do
             vol_body:add(device_row(f[2] or f[1], f[1] == vdata.defsink, function()
                 pactl({ "pactl", "set-default-sink", f[1] }, refresh_volume)
@@ -623,6 +636,7 @@ render_volume = function()
         end
     elseif vtab == "in" then
         vol_body:add(heading("Input"))
+        if #vdata.srcs == 0 then vol_body:add(dim("No input devices found")) end
         for _, f in ipairs(vdata.srcs) do
             vol_body:add(device_row(f[2] or f[1], f[1] == vdata.defsrc, function()
                 pactl({ "pactl", "set-default-source", f[1] }, refresh_volume)
@@ -674,7 +688,7 @@ end)
 
 -- Calendar --------------------------------------------------------------
 local CELL, SP = dpi(34), dpi(2)
-local cal_y, cal_m
+local cal_y, cal_m = tonumber(os.date("%Y")), tonumber(os.date("%m"))
 local today_btn
 
 local function decorate(widget, flag)
