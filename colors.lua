@@ -1,0 +1,129 @@
+-- Palette switching: Catppuccin Mocha (default) or Material You generated from the wallpaper
+-- with matugen. The choice is stored in the cache dir; switching restarts awesome.
+local gears = require("gears")
+local awful = require("awful")
+
+local M = {}
+
+local cache = gears.filesystem.get_cache_dir()
+local MODE_FILE = cache .. "colors-mode"
+local PAL_FILE = cache .. "colors-material.lua"
+local ROFI_FILE = gears.filesystem.get_configuration_dir() .. "rofi-colors.rasi"
+
+local CATPPUCCIN = {
+    crust = "#11111b", mantle = "#181825", base = "#1e1e2e",
+    surface0 = "#313244", surface1 = "#45475a",
+    text = "#cdd6f4", subtext0 = "#a6adc8", overlay0 = "#6c7086",
+    accent = "#74c7ec", on_accent = "#11111b",
+    red = "#f38ba8", green = "#a6e3a1", yellow = "#f9e2af",
+    zebra_a = "#262637", zebra_b = "#181825",
+}
+
+-- our name -> Material You (matugen) colour role
+local KEYS = {
+    { "crust", "surface_container_lowest" }, { "mantle", "surface_container_low" },
+    { "base", "surface" }, { "surface0", "surface_container_high" },
+    { "surface1", "surface_container_highest" }, { "text", "on_surface" },
+    { "subtext0", "on_surface_variant" }, { "overlay0", "outline" },
+    { "accent", "primary" }, { "on_accent", "on_primary" }, { "red", "error" },
+    { "green", "tertiary" }, { "yellow", "secondary" },
+    { "zebra_a", "surface_container" }, { "zebra_b", "surface_container_low" },
+}
+
+local function read(path)
+    local f = io.open(path, "r")
+    if not f then return nil end
+    local s = f:read("*a")
+    f:close()
+    return s
+end
+
+local function write(path, s)
+    local f = io.open(path, "w")
+    if f then f:write(s); f:close() end
+end
+
+function M.is_material()
+    return (read(MODE_FILE) or ""):find("material", 1, true) ~= nil
+end
+
+function M.palette()
+    local p = {}
+    for k, v in pairs(CATPPUCCIN) do p[k] = v end
+    if M.is_material() then
+        local chunk = loadfile(PAL_FILE)
+        local ok, t = false, nil
+        if chunk then ok, t = pcall(chunk) end
+        if ok and type(t) == "table" then
+            for k, v in pairs(t) do p[k] = v end
+        end
+    end
+    -- rofi reads its colours from a generated file (imported by rofi.rasi)
+    write(ROFI_FILE, string.format([[* {
+    bg:      %sCC;
+    bg-alt:  %sCC;
+    surface: %sE6;
+    fg:      %s;
+    dim:     %s;
+    accent:  %s;
+    urgent:  %s;
+}
+element-text { highlight: bold %s; }
+]], p.base, p.mantle, p.surface0, p.text, p.subtext0, p.accent, p.red, p.accent))
+    return p
+end
+
+local function notify(msg)
+    awful.spawn({ "notify-send", "-u", "critical", "Material You", msg })
+end
+
+-- Run matugen on the nitrogen wallpaper and save the palette; cb(true) on success
+local function generate(cb)
+    local parts = {}
+    for _, k in ipairs(KEYS) do parts[#parts + 1] = 'c("' .. k[2] .. '")' end
+    local prog = 'def c($n): (.colors.dark[$n] // .colors[$n].dark // .colors[$n].default); ['
+        .. table.concat(parts, ", ") .. "] | @tsv"
+    local script = [[
+wp=$(awk -F= '/^file=/{print $2; exit}' "$HOME/.config/nitrogen/bg-saved.cfg" 2>/dev/null)
+[ -f "$wp" ] || exit 1
+matugen image "$wp" --dry-run --json hex -m dark 2>/dev/null | jq -r "$1"
+]]
+    awful.spawn.easy_async({ "sh", "-c", script, "sh", prog }, function(out)
+        local vals = {}
+        for v in (out:gsub("%s+$", "") .. "\t"):gmatch("([^\t]*)\t") do vals[#vals + 1] = v end
+        local ok = #vals == #KEYS
+        local lines = { "return {" }
+        for i, k in ipairs(KEYS) do
+            if not (vals[i] and vals[i]:match("^#%x%x%x%x%x%x$")) then ok = false; break end
+            lines[#lines + 1] = string.format('    %s = "%s",', k[1], vals[i])
+        end
+        if not ok then
+            notify("Could not read the palette. Is matugen installed and a wallpaper set with nitrogen?")
+            cb(false)
+            return
+        end
+        lines[#lines + 1] = "}"
+        write(PAL_FILE, table.concat(lines, "\n") .. "\n")
+        cb(true)
+    end)
+end
+
+function M.toggle()
+    if M.is_material() then
+        write(MODE_FILE, "catppuccin")
+        awesome.restart()
+    else
+        generate(function(ok)
+            if ok then
+                write(MODE_FILE, "material")
+                awesome.restart()
+            end
+        end)
+    end
+end
+
+function M.refresh()
+    generate(function(ok) if ok then awesome.restart() end end)
+end
+
+return M
