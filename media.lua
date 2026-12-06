@@ -12,8 +12,9 @@ local M = {}
 
 local st = {
     status = "", artist = "", title = "", album = "", art = "",
-    length = 0, pos = 0, player = "",
+    length = 0, pos = 0, player = "", instance = "",
 }
+local players = {} -- instance -> { instance, name, status, artist, title, album, art, length }
 
 local function fmt_time(sec)
     sec = math.max(0, math.floor(sec or 0))
@@ -56,8 +57,12 @@ function cava_w:draw(_, cr, w, h)
     end
     if st.length > 0 then
         local frac = math.min(1, math.max(0, st.pos / st.length))
+        local bh = dpi(2)
+        cr:set_source_rgba(AR, AG, AB, 0.22)
+        cr:rectangle(0, 0, w, bh)
+        cr:fill()
         cr:set_source(gears.color(ACCENT))
-        cr:rectangle(0, 0, w * frac, 1)
+        cr:rectangle(0, 0, w * frac, bh)
         cr:fill()
     end
 end
@@ -113,8 +118,14 @@ end
 -- Pill ------------------------------------------------------------------
 local cover_small = wibox.widget({
     forced_width = dpi(18), forced_height = dpi(18),
-    clip_shape = P.rounded(dpi(3)), resize = true, visible = false,
+    valign = "center", halign = "center",
+    clip_shape = P.rounded(dpi(3)), resize = true,
     widget = wibox.widget.imagebox,
+})
+local cover_slot = wibox.widget({
+    cover_small,
+    valign = "center", halign = "center", visible = false,
+    widget = wibox.container.place,
 })
 local MEDIA_W = dpi(260)
 local pill_text = wibox.widget.textbox()
@@ -140,7 +151,7 @@ local title_slot = wibox.widget({
 
 local content = wibox.widget({
     title_slot,
-    cover_small,
+    cover_slot,
     spacing = dpi(6), layout = wibox.layout.fixed.horizontal,
 })
 
@@ -176,7 +187,7 @@ esac
 
 local function load_cover(url)
     cover_small.image = nil
-    cover_small.visible = false
+    cover_slot.visible = false
     if big_cover then big_cover.image = nil end
     if cover_frame then cover_frame.visible = false end
     if url == "" then return end
@@ -184,13 +195,23 @@ local function load_cover(url)
         local path = out:gsub("%s+$", "")
         if path ~= "" and st.art == url then
             cover_small.image = path
-            cover_small.visible = true
+            cover_slot.visible = true
             if big_cover then
                 big_cover.image = path
                 cover_frame.visible = true
             end
         end
     end)
+end
+
+local function ctl_target()
+    return (st.instance ~= "" and st.instance) or "sonora,spotify,%any"
+end
+
+function M.ctl(args, cb)
+    local cmd = { "playerctl", "-p", ctl_target() }
+    for _, a in ipairs(args) do cmd[#cmd + 1] = a end
+    if cb then awful.spawn.easy_async(cmd, cb) else awful.spawn(cmd) end
 end
 
 -- Big view ---------------------------------------------------------------
@@ -236,7 +257,7 @@ local seeking_guard = false
 
 local seek_push = P.throttle(function(v)
     st.pos = v
-    awful.spawn({ "playerctl", "position", tostring(v) })
+    M.ctl({ "position", tostring(v) })
     redraw()
 end)
 seek:connect_signal("property::value", function()
@@ -254,14 +275,14 @@ local details = { shuffle = "Off", loop = "None", volume = 0 }
 local refresh_details
 
 local shuffle_btn, shuffle_tb = P.button("󰒞", function()
-    awful.spawn.easy_async({ "playerctl", "shuffle", "Toggle" }, function() refresh_details() end)
+    M.ctl({ "shuffle", "Toggle" }, function() refresh_details() end)
 end)
-local prev_btn = P.button("󰒮", function() awful.spawn({ "playerctl", "previous" }) end)
-local play_btn, play_tb = P.button("󰏤", function() awful.spawn({ "playerctl", "play-pause" }) end)
-local next_btn = P.button("󰒭", function() awful.spawn({ "playerctl", "next" }) end)
+local prev_btn = P.button("󰒮", function() M.ctl({ "previous" }) end)
+local play_btn, play_tb = P.button("󰏤", function() M.ctl({ "play-pause" }) end)
+local next_btn = P.button("󰒭", function() M.ctl({ "next" }) end)
 local loop_btn, loop_tb = P.button("󰑗", function()
     local nxt = ({ None = "Playlist", Playlist = "Track", Track = "None" })[details.loop] or "None"
-    awful.spawn.easy_async({ "playerctl", "loop", nxt }, function() refresh_details() end)
+    M.ctl({ "loop", nxt }, function() refresh_details() end)
 end)
 
 local controls = wibox.widget({
@@ -273,7 +294,7 @@ local vol_slider = slider(100, 0)
 local vol_label = wibox.widget.textbox("  0%")
 local vol_guard = false
 local vol_push = P.throttle(function(v)
-    awful.spawn({ "playerctl", "volume", string.format("%.2f", v / 100) })
+    M.ctl({ "volume", string.format("%.2f", v / 100) })
 end)
 vol_slider:connect_signal("property::value", function()
     if vol_guard then return end
@@ -352,15 +373,16 @@ local function meta_row(key, value)
 end
 
 local DETAILS_SCRIPT = [=[
-echo '##PLAYER'; playerctl metadata --format '{{playerName}}' 2>/dev/null
-echo '##SHUFFLE'; playerctl shuffle 2>/dev/null
-echo '##LOOP'; playerctl loop 2>/dev/null
-echo '##VOL'; playerctl volume 2>/dev/null
-echo '##META'; playerctl metadata 2>/dev/null
+p="$1"
+echo '##PLAYER'; playerctl -p "$p" metadata --format '{{playerName}}' 2>/dev/null
+echo '##SHUFFLE'; playerctl -p "$p" shuffle 2>/dev/null
+echo '##LOOP'; playerctl -p "$p" loop 2>/dev/null
+echo '##VOL'; playerctl -p "$p" volume 2>/dev/null
+echo '##META'; playerctl -p "$p" metadata 2>/dev/null
 ]=]
 
 refresh_details = function()
-    awful.spawn.easy_async_with_shell(DETAILS_SCRIPT, function(out)
+    awful.spawn.easy_async({ "sh", "-c", DETAILS_SCRIPT, "sh", ctl_target() }, function(out)
         local sec, meta = nil, {}
         local player
         for line in out:gmatch("[^\n]+") do
@@ -421,40 +443,54 @@ refresh_details = function()
     end)
 end
 
--- State updates ----------------------------------------------------------
-function M.poll_position()
-    if st.status == "" then return end
-    awful.spawn.easy_async({ "playerctl", "position" }, function(out)
-        local p = tonumber(out:match("[%d%.]+"))
-        if p then
-            st.pos = p
-            redraw()
-            if popup_visible() then
-                seeking_guard = true
-                seek.value = math.min(p, seek.maximum)
-                seeking_guard = false
-                pos_label.text = fmt_time(p)
-            end
-        end
-    end)
+-- State updates (Sonora > Spotify > everything else) -----------------------
+local pick_best
+
+local function player_score(p)
+    if not p or p.status == "" or p.status == "Stopped" then return -1 end
+    if p.title == "" and p.artist == "" then return -1 end
+    local id = ((p.name or "") .. " " .. (p.instance or "")):lower()
+    local base = 100
+    if id:find("sonora", 1, true) then
+        base = 300
+    elseif id:find("spotify", 1, true) then
+        base = 200
+    end
+    -- Keep Sonora & Spotify above all other players even when paused:
+    -- Sonora Playing (320) > Spotify Playing (310) > Sonora Paused (220) > Spotify Paused (210) > Other Playing (120) > Other Paused (110)
+    local tier = (base >= 200) and ((p.status == "Playing") and 300 or 200) or 100
+    local sub = (base == 300 or (base < 200 and p.status == "Playing")) and 20 or 10
+    return tier + sub
 end
 
-gears.timer({
-    timeout = 1, autostart = true,
-    callback = function()
-        if st.status == "Playing" or popup_visible() then M.poll_position() end
-    end,
-})
+local function clear()
+    st.status, st.artist, st.title, st.album, st.art, st.player, st.instance = "", "", "", "", "", "", ""
+    st.length, st.pos = 0, 0
+    pill_text.text = ""
+    last_info = ""
+    marquee:pause()
+    marquee:reset_scrolling()
+    cava_stop()
+    load_cover("")
+    update_big()
+    if popup_visible() then M.popup.hide() end
+    awesome.emit_signal("media::changed")
+end
 
-local function apply(line)
-    local f = P.split_tsv(line)
-    if not f[1] or not f[1]:match("^%a+$") then return end
+local function apply_selected(p)
     local prev_art = st.art
-    st.status = f[1]
-    st.artist, st.title, st.album = f[2] or "", f[3] or "", f[4] or ""
-    st.art = f[5] or ""
-    st.length = (tonumber(f[6]) or 0) / 1e6
-    st.player = f[7] or ""
+    local prev_track = st.instance .. "\0" .. st.artist .. "\0" .. st.title
+    st.instance = p.instance
+    st.player = p.name
+    st.status = p.status
+    st.artist, st.title, st.album = p.artist, p.title, p.album
+    st.art = p.art
+    if p.length > 0 or (p.instance .. "\0" .. p.artist .. "\0" .. p.title) ~= prev_track then
+        st.length = p.length
+    end
+    if (p.instance .. "\0" .. p.artist .. "\0" .. p.title) ~= prev_track then
+        st.pos = 0
+    end
 
     local info = (st.artist ~= "" and (st.artist .. " - ") or "") .. st.title
     if info ~= last_info then
@@ -479,33 +515,154 @@ local function apply(line)
     awesome.emit_signal("media::changed")
 end
 
-local function clear()
-    st.status, st.artist, st.title, st.album, st.art, st.player = "", "", "", "", "", ""
-    st.length, st.pos = 0, 0
-    pill_text.text = ""
-    last_info = ""
-    marquee:pause()
-    marquee:reset_scrolling()
-    cava_stop()
-    load_cover("")
-    update_big()
-    if popup_visible() then M.popup.hide() end
-    awesome.emit_signal("media::changed")
+pick_best = function()
+    local best, best_sc = nil, -1
+    for _, p in pairs(players) do
+        local sc = player_score(p)
+        if sc > best_sc or (sc == best_sc and best and p.instance == st.instance) then
+            best, best_sc = p, sc
+        end
+    end
+    if best then
+        apply_selected(best)
+    else
+        if st.instance ~= "" or st.status ~= "" then clear() end
+    end
+end
+
+local POLL_SCRIPT = [=[
+p="$1"
+echo '##LIST'
+playerctl -l 2>/dev/null || true
+if [ -n "$p" ]; then
+  echo '##POS'
+  pos=$(playerctl -p "$p" position 2>/dev/null || true)
+  if [ -z "$pos" ]; then
+    pos=$(playerctl -p "$p" metadata --format '{{position}}' 2>/dev/null | awk '($1+0)>0{printf "%.3f", $1/1e6}')
+  fi
+  len=$(playerctl -p "$p" metadata mpris:length 2>/dev/null || true)
+  printf '%s\t%s\n' "$pos" "$len"
+fi
+]=]
+
+local function parse_player_line(line)
+    local f = P.split_tsv(line)
+    local inst, name, status = f[1], f[2], f[3]
+    if not inst or inst == "" or not status or not status:match("^%a+$") then return nil end
+    return {
+        instance = inst,
+        name = name or inst,
+        status = status,
+        artist = f[4] or "",
+        title = f[5] or "",
+        album = f[6] or "",
+        art = f[7] or "",
+        length = (tonumber(f[8]) or 0) / 1e6,
+    }
+end
+
+local function resync_players()
+    awful.spawn.easy_async({
+        "playerctl", "-a", "metadata", "--format",
+        "{{playerInstance}}\t{{playerName}}\t{{status}}\t{{artist}}\t{{title}}\t{{album}}\t{{mpris:artUrl}}\t{{mpris:length}}",
+    }, function(out)
+        local fresh = {}
+        for line in out:gmatch("[^\n]+") do
+            local p = parse_player_line(line)
+            if p then fresh[p.instance] = p end
+        end
+        players = fresh
+        pick_best()
+    end)
+end
+
+local poll_busy = false
+function M.poll_position()
+    if poll_busy then return end
+    poll_busy = true
+    local target = st.instance
+    awful.spawn.easy_async({ "sh", "-c", POLL_SCRIPT, "sh", target }, function(out)
+        poll_busy = false
+        local sec, alive, need_resync = nil, {}, false
+        local pos_val, len_val
+        for line in out:gmatch("[^\n]+") do
+            if line == "##LIST" then sec = "LIST"
+            elseif line == "##POS" then sec = "POS"
+            elseif sec == "LIST" then
+                alive[line] = true
+                if not players[line] then need_resync = true end
+            elseif sec == "POS" then
+                local f = P.split_tsv(line)
+                pos_val = tonumber(f[1])
+                len_val = tonumber(f[2])
+            end
+        end
+
+        local removed = false
+        for inst in pairs(players) do
+            if not alive[inst] then players[inst] = nil; removed = true end
+        end
+
+        if need_resync or removed then
+            resync_players()
+        end
+
+        if target ~= "" and target == st.instance then
+            local len_changed = false
+            if len_val and len_val > 0 then
+                local nl = len_val / 1e6
+                if nl ~= st.length then st.length = nl; len_changed = true end
+            end
+            if pos_val then
+                st.pos = pos_val
+            elseif st.status == "Playing" and st.length > 0 then
+                st.pos = math.min(st.length, st.pos + 1)
+            end
+            redraw()
+            if popup_visible() then
+                if len_changed then seek_row.visible = st.length > 0 end
+                seeking_guard = true
+                seek.maximum = math.max(st.length, 1)
+                seek.value = math.min(st.pos, seek.maximum)
+                seeking_guard = false
+                pos_label.text = fmt_time(st.pos)
+                len_label.text = fmt_time(st.length)
+            end
+        end
+    end)
+end
+
+gears.timer({
+    timeout = 1, autostart = true,
+    callback = function()
+        if st.status == "Playing" or popup_visible() or next(players) ~= nil then
+            M.poll_position()
+        end
+    end,
+})
+
+local function apply_line(line)
+    local p = parse_player_line(line)
+    if not p then return end
+    players[p.instance] = p
+    pick_best()
 end
 
 do
     local pid
     local function start()
         pid = awful.spawn.with_line_callback({
-            "playerctl", "--follow", "metadata", "--format",
-            "{{status}}\t{{artist}}\t{{title}}\t{{album}}\t{{mpris:artUrl}}\t{{mpris:length}}\t{{playerName}}",
+            "playerctl", "-a", "--follow", "metadata", "--format",
+            "{{playerInstance}}\t{{playerName}}\t{{status}}\t{{artist}}\t{{title}}\t{{album}}\t{{mpris:artUrl}}\t{{mpris:length}}",
         }, {
-            stdout = apply,
+            stdout = apply_line,
             exit = function()
+                players = {}
                 clear()
                 gears.timer.start_new(5, function() start(); return false end)
             end,
         })
+        resync_players()
     end
     start()
     awesome.connect_signal("exit", function()

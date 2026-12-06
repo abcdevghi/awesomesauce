@@ -520,17 +520,18 @@ return function(s)
     end
 
     -- Media pill
+    local function mctl(args) return function() media.ctl(args) end end
     local media_pill = bind(wibox.widget({
         media.pill, top = 0, bottom = 0, left = 0, right = 0,
         widget = wibox.container.margin,
     }), {
         [1] = function() media.popup.toggle(s) end,
-        [2] = run("playerctl next"),
-        [3] = run("playerctl play-pause"),
-        [4] = run("playerctl volume 0.05+"),
-        [5] = run("playerctl volume 0.05-"),
-        [8] = run("playerctl previous"),
-        [9] = run("playerctl next"),
+        [2] = mctl({ "next" }),
+        [3] = mctl({ "play-pause" }),
+        [4] = mctl({ "volume", "0.05+" }),
+        [5] = mctl({ "volume", "0.05-" }),
+        [8] = mctl({ "previous" }),
+        [9] = mctl({ "next" }),
     })
     local media_block = block(media_pill)
     media_block.visible = media.active()
