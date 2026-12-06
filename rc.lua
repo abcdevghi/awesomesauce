@@ -91,6 +91,8 @@ client.connect_signal("unfocus", function(c) c.border_color = beautiful.border_n
 local mainmenu = require("menu")
 client.connect_signal("mouse::enter", function(c)
     if mainmenu.is_open() then return end
+    local btns = mouse.coords().buttons
+    if btns[1] or btns[2] or btns[3] then return end
     c:emit_signal("request::activate", "mouse_enter", { raise = false })
 end)
 

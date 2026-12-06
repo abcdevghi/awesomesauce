@@ -71,11 +71,13 @@ local function fade(w, to, dur, to_fg)
     dur = dur or 0.13
     local from = w._cur or w.bg
     local from_fg = w._curfg or w.fg or C.fg
+    local fg_goal = to_fg or w._goal_fg
+    if to_fg then w._goal_fg = to_fg end
     if w._tw then w._tw:stop(); w._tw = nil end
     if dur == 0 or not hex7(from) or not hex7(to) then
         w.bg = to
         w._cur = to
-        if to_fg then w.fg = to_fg; w._curfg = to_fg end
+        if fg_goal then w.fg = fg_goal; w._curfg = fg_goal end
         return
     end
     local steps = math.max(1, math.floor(dur / 0.016))
@@ -85,13 +87,13 @@ local function fade(w, to, dur, to_fg)
         local e = (i / steps) * (2 - i / steps) -- ease out
         w._cur = mix(from, to, e)
         w.bg = w._cur
-        if to_fg then
-            if hex7(from_fg) and hex7(to_fg) then
-                w._curfg = mix(from_fg, to_fg, e)
+        if fg_goal then
+            if hex7(from_fg) and hex7(fg_goal) then
+                w._curfg = mix(from_fg, fg_goal, e)
                 w.fg = w._curfg
             elseif i >= steps then
-                w.fg = to_fg
-                w._curfg = to_fg
+                w.fg = fg_goal
+                w._curfg = fg_goal
             end
         end
         if i >= steps then w._tw = nil; return false end
@@ -118,16 +120,19 @@ local function button(text, fn, style)
         widget = wibox.container.background,
     })
     w._bg0 = (style and style.bg) or C.hover
+    w._goal_fg = C.fg
     w:connect_signal("mouse::enter", function()
         if w._active then return end
+        local hf = style and style.hover_fg
+        if hf then w.fg = hf; w._curfg = hf; w._goal_fg = hf end
         fade(w, (style and style.hover) or C.hover2)
-        if style and style.hover_fg then w.fg = style.hover_fg; w._curfg = style.hover_fg end
     end)
     w:connect_signal("mouse::leave", function()
         if w._active then return end
-        fade(w, w._bg0)
         w.fg = C.fg
         w._curfg = C.fg
+        w._goal_fg = C.fg
+        fade(w, w._bg0)
     end)
     bind(w, { [1] = fn })
     return w, tb

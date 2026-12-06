@@ -345,11 +345,10 @@ return function(s)
             mainmenu:toggle({ coords = { x = s.geometry.x, y = s.geometry.y + BAR_TOTAL } })
         end,
     })
-    tip({ launcher }, function() return "Launcher (RMB: menu · MMB: terminal)" end)
-
-    launcher:connect_signal("mouse::enter", function() if not mainmenu.is_open() then popups.util.fade(launcher_bg, HOVER) end end)
-    launcher:connect_signal("mouse::leave", function() popups.util.fade(launcher_bg, ZEBRA_A) end)
-    awesome.connect_signal("menu::opened", function() popups.util.fade(launcher_bg, ZEBRA_A) end)
+    launcher_bg.fg = TEXT
+    launcher:connect_signal("mouse::enter", function() if not mainmenu.is_open() then popups.util.fade(launcher_bg, HOVER, nil, TEXT) end end)
+    launcher:connect_signal("mouse::leave", function() popups.util.fade(launcher_bg, ZEBRA_A, nil, TEXT) end)
+    awesome.connect_signal("menu::opened", function() popups.util.fade(launcher_bg, ZEBRA_A, nil, TEXT) end)
 
     s.promptbox = awful.widget.prompt()
 
@@ -498,12 +497,15 @@ return function(s)
     local by_outer = {}
     local function block(widget, opts)
         local outer, bgc = seg(widget, opts)
+        bgc.fg = TEXT
+        bgc._curfg = TEXT
+        bgc._goal_fg = TEXT
         local b = { outer = outer, bg = bgc, color = bgc.bg }
         blocks[#blocks + 1] = b
         by_outer[outer] = b
-        outer:connect_signal("mouse::enter", function() if not b.active and not mainmenu.is_open() then popups.util.fade(bgc, HOVER) end end)
-        outer:connect_signal("mouse::leave", function() if not b.active then popups.util.fade(bgc, b.color) end end)
-        awesome.connect_signal("menu::opened", function() if not b.active then popups.util.fade(bgc, b.color) end end)
+        outer:connect_signal("mouse::enter", function() if not b.active and not mainmenu.is_open() then popups.util.fade(bgc, HOVER, nil, TEXT) end end)
+        outer:connect_signal("mouse::leave", function() if not b.active then popups.util.fade(bgc, b.color, nil, TEXT) end end)
+        awesome.connect_signal("menu::opened", function() if not b.active then popups.util.fade(bgc, b.color, nil, TEXT) end end)
         return outer
     end
     local function restripe()
@@ -512,7 +514,7 @@ return function(s)
             if b.outer.visible ~= false then
                 i = i + 1
                 b.color = (i % 2 == 1) and ZEBRA_B or ZEBRA_A
-                if not b.active then popups.util.fade(b.bg, b.color, 0) end
+                if not b.active then popups.util.fade(b.bg, b.color, 0, TEXT) end
             end
         end
     end
@@ -531,7 +533,6 @@ return function(s)
         [9] = run("playerctl next"),
     })
     local media_block = block(media_pill)
-    tip({ media_block }, function() return media.text() end)
     media_block.visible = media.active()
     awesome.connect_signal("media::changed", function()
         media_block.visible = media.active()
@@ -555,9 +556,6 @@ return function(s)
     local cpu_block = monitor_block(popups.cpu, sys_mon_cmd)
     local gpu_block = monitor_block(popups.gpu, gpu_mon_cmd)
     local mem_block = monitor_block(popups.mem, sys_mon_cmd)
-    tip({ cpu_block }, function() return "CPU monitor (LMB: pin · RMB: btop/htop)" end)
-    tip({ gpu_block }, function() return "GPU monitor (LMB: pin · RMB: nvtop/nvidia-smi)" end)
-    tip({ mem_block }, function() return "Memory monitor (LMB: pin · RMB: btop/htop)" end)
 
     local function sink(args)
         return function()
@@ -571,7 +569,6 @@ return function(s)
         [4] = sink({ "wpctl", "set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", "5%+" }),
         [5] = sink({ "wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", "5%-" }),
     })
-    tip({ vol_block }, function() return "Audio: " .. (popups.vol.widget.text or "") .. " (RMB: pavucontrol · MMB: mute)" end)
 
     local notif_block = bind(block(pad(wibox.widget({ notifs.widget, strategy = "min", width = dpi(26),
         widget = wibox.container.constraint }))), {
@@ -579,7 +576,6 @@ return function(s)
         [2] = function() notifs.clear_all() end,
         [3] = function() notifs.toggle_dnd() end,
     })
-    tip({ notif_block }, function() return notifs.summary() .. " (RMB: toggle DND · MMB: clear)" end)
 
     local net_block = bind(block(pad(wibox.widget({ network.widget, strategy = "min", width = dpi(26),
         widget = wibox.container.constraint }))), {
@@ -587,7 +583,6 @@ return function(s)
         [2] = function() network.toggle_wifi() end,
         [3] = run("nm-connection-editor"),
     })
-    tip({ net_block }, function() return network.summary() .. " (RMB: editor · MMB: toggle Wi-Fi)" end)
 
     -- Tray button (shown only while some app has a tray icon); opens the dropdown
     local tray_btn
@@ -630,7 +625,6 @@ return function(s)
             })
         end,
     })
-    tip({ clock_block }, function() return os.date("%A, %d %B %Y") .. " (RMB: clock menu · MMB: copy)" end)
 
     -- Power: rofi power menu (RMB: lock screen, MMB: reload awesome)
     local power_icon = wibox.widget({
@@ -642,7 +636,6 @@ return function(s)
         [2] = awesome.restart,
         [3] = run("~/.config/awesome/lock.sh"),
     })
-    tip({ power_block }, function() return "Power menu (RMB: lock · MMB: restart awesome)" end)
 
     local right = wibox.layout.fixed.horizontal()
     for _, b in ipairs({ media_block, cpu_block, gpu_block, mem_block, vol_block, notif_block, net_block }) do

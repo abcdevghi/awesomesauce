@@ -49,7 +49,7 @@ function cava_w:draw(_, cr, w, h)
         for i, v in ipairs(bars) do
             local k = math.min(1, v / 100)
             local bh = math.max(1, k * h)
-            cr:set_source_rgba(AR, AG, AB, 0.12 + 0.78 * k * k)
+            cr:set_source_rgba(AR, AG, AB, 0.10 + 0.45 * k * k)
             cr:rectangle((i - 1) * bw + 0.5, h - bh, math.max(bw - 1, 1), bh)
             cr:fill()
         end
@@ -119,6 +119,7 @@ local cover_small = wibox.widget({
 local MEDIA_W = dpi(260)
 local pill_text = wibox.widget.textbox()
 pill_text.font = P.font
+pill_text.halign = "right"
 
 -- The title scrolls only when it is wider than the block and a track is playing
 local marquee = wibox.widget({
@@ -132,9 +133,14 @@ local marquee = wibox.widget({
 marquee:pause()
 local last_info = ""
 
+local title_slot = wibox.widget({
+    { marquee, halign = "right", valign = "center", widget = wibox.container.place },
+    strategy = "exact", width = MEDIA_W, widget = wibox.container.constraint,
+})
+
 local content = wibox.widget({
+    title_slot,
     cover_small,
-    { marquee, strategy = "exact", width = MEDIA_W, widget = wibox.container.constraint },
     spacing = dpi(6), layout = wibox.layout.fixed.horizontal,
 })
 

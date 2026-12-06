@@ -19,6 +19,6 @@ echo "Syntax check:"
 awesome -k "$dst/rc.lua"
 
 echo "Missing dependencies:"
-for b in kitty dolphin rofi rofimoji rofi-power-menu i3lock nitrogen picom playerctl wpctl pactl jq nvidia-smi fcitx5 notify-send pavucontrol scrot xclip clipnotify nmcli ddcutil matugen cava curl; do
+for b in kitty pcmanfm rofi rofimoji rofi-power-menu i3lock nitrogen picom playerctl wpctl pactl jq nvidia-smi fcitx5 notify-send pavucontrol scrot xclip clipnotify nmcli ddcutil matugen cava curl; do
     command -v "$b" >/dev/null || echo "  $b"
 done

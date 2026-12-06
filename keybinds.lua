@@ -241,7 +241,7 @@ M.globalkeys = gears.table.join(
     key({ mod, shift }, "r", function() awful.screen.focused().promptbox:run() end, "run prompt", "apps"),
     key({ mod }, "p", function() menubar.show() end, "application menubar", "apps"),
     key({ mod, shift }, "p", sh("pavucontrol"), "audio mixer (pavucontrol)", "apps"),
-    key({ mod }, "e", sh("dolphin"), "file manager", "apps"),
+    key({ mod }, "e", sh("pcmanfm"), "file manager", "apps"),
     key({ mod }, "t", sh("nitrogen"), "wallpaper picker", "apps"),
     key({ mod }, "grave", toggle_scratch, "scratchpad (special workspace)", "apps"),
     key({ ctrl }, "space", sh("rofi -theme ~/.config/awesome/rofi.rasi -show drun -show-icons"), "launcher", "apps"),

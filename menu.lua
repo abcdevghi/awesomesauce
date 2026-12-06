@@ -36,7 +36,7 @@ local apps_menu = {
     { "󰆍  terminal (kitty)", terminal },
     { "󰖲  floating terminal", terminal .. " --class float_term" },
     { "󰈹  browser (zen)", "zen-browser" },
-    { "󰉋  files (dolphin)", "dolphin" },
+    { "󰉋  files (pcmanfm)", "pcmanfm" },
     { "󰸉  wallpaper (nitrogen)", "nitrogen" },
     { "󰓃  audio mixer (pavucontrol)", "pavucontrol" },
     { "󰍛  system monitor", function()
@@ -52,18 +52,71 @@ local screenshot_menu = {
     { "󰔝  full (5s delay)", later("~/.config/awesome/screenshot.sh full-delay") },
 }
 
+local PAL_ORDER = {
+    "accent", "on_accent", "base", "mantle", "crust",
+    "surface0", "surface1", "text", "subtext0", "overlay0",
+    "red", "green", "yellow", "zebra_a", "zebra_b",
+}
+
+local function copy_clip(label, val)
+    awful.spawn.easy_async({ "sh", "-c", "printf '%s' \"$1\" | xclip -selection clipboard", "sh", val }, function()
+        awful.spawn({ "notify-send", "Palette", "Copied " .. label .. ": " .. val })
+    end)
+end
+
+local function color_swatch(hex, border)
+    local ok, surf = pcall(function()
+        return wibox.widget.draw_to_image_surface(wibox.widget({
+            bg = hex,
+            border_width = 1,
+            border_color = border or "#6c7086",
+            forced_width = 16,
+            forced_height = 16,
+            shape = function(cr, w, h) gears.shape.rounded_rect(cr, w, h, 3) end,
+            widget = wibox.container.background,
+        }), 16, 16)
+    end)
+    return ok and surf or nil
+end
+
+local function build_palette_menu()
+    local p = colors.current()
+    local mode = colors.is_material() and "Material You" or "Catppuccin Mocha"
+    local all_lines = {}
+    for _, k in ipairs(PAL_ORDER) do
+        if p[k] then all_lines[#all_lines + 1] = k .. " = " .. p[k] end
+    end
+    local sub = {
+        { "󰅍  copy all (" .. mode .. ")", function()
+            copy_clip(mode .. " palette", table.concat(all_lines, "\n"))
+        end },
+    }
+    for _, k in ipairs(PAL_ORDER) do
+        local hex = p[k]
+        if hex then
+            sub[#sub + 1] = {
+                k .. " · " .. hex,
+                function() copy_clip(k, hex) end,
+                color_swatch(hex, p.overlay0),
+            }
+        end
+    end
+    return sub
+end
+
 local function build()
     local items = {
         { "󰣇  awesome", awesome_menu },
         { "󰀻  apps", apps_menu },
         { "󰄀  screenshot", screenshot_menu },
         { "󰆍  terminal", terminal },
-        { "󰉋  files", "dolphin" },
+        { "󰉋  files", "pcmanfm" },
         { "󰍉  launcher", later("rofi -theme ~/.config/awesome/rofi.rasi -show drun -show-icons") },
         { "󰖯  window switcher", later("rofi -theme ~/.config/awesome/rofi.rasi -show window") },
         { "󰅌  clipboard history", later("~/.config/awesome/clip.sh pick") },
         { "󰞅  emoji picker", later([[rofimoji --selector-args="-theme $HOME/.config/awesome/rofi.rasi -no-show-icons -sort -sorting-method fzf -theme-str 'listview { columns: 2; }'"]]) },
         { "󰐥  power menu", later("rofi -theme ~/.config/awesome/rofi.rasi -show p -modi p:rofi-power-menu -no-show-icons") },
+        { "󰏘  palette colors", build_palette_menu() },
         { colors.is_material() and "󰸌  Material You: on (switch off)" or "󰸌  Material You: off (switch on)",
           function() colors.toggle() end },
     }

@@ -47,7 +47,24 @@ function M.is_material()
     return (read(MODE_FILE) or ""):find("material", 1, true) ~= nil
 end
 
-function M.palette()
+local function rel_lum(hex)
+    local r = tonumber(hex:sub(2, 3), 16) / 255
+    local g = tonumber(hex:sub(4, 5), 16) / 255
+    local b = tonumber(hex:sub(6, 7), 16) / 255
+    local function lin(c) return (c <= 0.04045) and (c / 12.92) or ((c + 0.055) / 1.055) ^ 2.4 end
+    return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+end
+
+local function mix_hex(a, b, f)
+    local function ch(i)
+        local x = tonumber(a:sub(i, i + 1), 16)
+        local y = tonumber(b:sub(i, i + 1), 16)
+        return math.max(0, math.min(255, math.floor(x + (y - x) * f + 0.5)))
+    end
+    return string.format("#%02x%02x%02x", ch(2), ch(4), ch(6))
+end
+
+local function resolve_palette()
     local p = {}
     for k, v in pairs(CATPPUCCIN) do p[k] = v end
     if M.is_material() then
@@ -61,7 +78,30 @@ function M.palette()
                 end
             end
         end
+        -- Ensure foreground/warning/accent colours remain readable against dark bar/popup backgrounds
+        if rel_lum(p.base) < 0.25 then
+            if rel_lum(p.text) < 0.45 then p.text = mix_hex(p.text, "#ffffff", 0.65) end
+            if rel_lum(p.subtext0) < 0.22 then p.subtext0 = mix_hex(p.subtext0, p.text, 0.45) end
+            for _, k in ipairs({ "accent", "red", "green", "yellow" }) do
+                if rel_lum(p[k]) < 0.20 then
+                    p[k] = mix_hex(p[k], p.text, 0.5)
+                end
+            end
+            local la, lo = rel_lum(p.accent), rel_lum(p.on_accent)
+            if math.abs(la - lo) < 0.22 then
+                p.on_accent = (la > 0.35) and p.crust or p.text
+            end
+        end
     end
+    return p
+end
+
+function M.current()
+    return resolve_palette()
+end
+
+function M.palette()
+    local p = resolve_palette()
     -- rofi reads its colours from a generated file (imported by rofi.rasi)
     gears.filesystem.make_parent_directories(ROFI_FILE)
     write(ROFI_FILE, string.format([[* {
