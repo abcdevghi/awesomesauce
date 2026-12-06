@@ -230,7 +230,7 @@ M.globalkeys = gears.table.join(
             history_path = awful.util.get_cache_dir() .. "/history_eval",
         })
     end, "lua prompt", "session"),
-    key({ ctrl, alt }, "l", sh("i3lock"), "lock screen", "session"),
+    key({ ctrl, alt }, "l", sh("~/.config/awesome/lock.sh"), "lock screen", "session"),
     key({ mod }, "l", sh("rofi -theme ~/.config/awesome/rofi.rasi -show p -modi p:rofi-power-menu -no-show-icons"), "power menu", "session"),
 
     -- Applications & Popups

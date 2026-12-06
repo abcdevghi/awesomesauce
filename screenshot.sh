@@ -15,13 +15,16 @@ echo "$now" >"$stamp"
 dir="$HOME/Pictures/Screenshots"
 mkdir -p "$dir"
 f="$dir/$(date +%F_%H-%M-%S_%3N).png"
+env_file="${XDG_CACHE_HOME:-$HOME/.cache}/awesome/colors.env"
+[ -f "$env_file" ] && . "$env_file"
+accent="${AWM_ACCENT:-#74c7ec}"
 # xclip stays alive in the background to serve the clipboard, so it must not inherit the lock (fd 9)
 clip() { xclip -selection clipboard -t image/png -i "$1" 9>&-; }
 
 case "${1:-region}" in
   region)
     # --freeze holds the screen still while you drag; Esc cancels
-    scrot -z --select --freeze --line style=solid,width=2,color="#74c7ec" "$f" || exit 0
+    scrot -z --select --freeze --line style=solid,width=2,color="$accent" "$f" || exit 0
     [ -s "$f" ] || exit 0
     clip "$f"
     notify-send "Screenshot copied and saved" "$f"
@@ -41,7 +44,7 @@ case "${1:-region}" in
   region-delay)
     notify-send -t 1500 "Region screenshot in 5 s" "Get your window ready"
     sleep 5
-    scrot -z --select --freeze --line style=solid,width=2,color="#74c7ec" "$f" || exit 0
+    scrot -z --select --freeze --line style=solid,width=2,color="$accent" "$f" || exit 0
     [ -s "$f" ] || exit 0
     clip "$f"
     notify-send "Screenshot copied and saved" "$f"

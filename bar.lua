@@ -640,7 +640,7 @@ return function(s)
         { shape = cap(false, true, true, false), right = GAP }), {
         [1] = run("rofi -theme ~/.config/awesome/rofi.rasi -show p -modi p:rofi-power-menu -no-show-icons"),
         [2] = awesome.restart,
-        [3] = run("i3lock"),
+        [3] = run("~/.config/awesome/lock.sh"),
     })
     tip({ power_block }, function() return "Power menu (RMB: lock · MMB: restart awesome)" end)
 

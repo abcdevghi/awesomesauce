@@ -75,6 +75,10 @@ function M.palette()
 }
 element-text { highlight: bold %s; }
 ]], p.base, p.mantle, p.surface0, p.text, p.subtext0, p.accent, p.red, p.accent))
+    local ok_at, at = pcall(require, "apptheme")
+    if ok_at and at and at.apply then
+        pcall(at.apply, p, M.is_material())
+    end
     return p
 end
 
@@ -116,6 +120,10 @@ if [ "$rc" -ne 0 ] || [ -z "$raw" ]; then
   exit 1
 fi
 rm -f "$errf"
+if [ -f "$HOME/.config/matugen/config.toml" ]; then
+  # shellcheck disable=SC2086
+  matugen image "$wp" -m dark $flags >/dev/null 2>&1 || true
+fi
 printf '%s' "$raw" | sed -n '/^[[:space:]]*{/,$p' | jq -r "$1"
 ]=]
     awful.spawn.easy_async({ "sh", "-c", script, "sh", prog }, function(out, stderr)

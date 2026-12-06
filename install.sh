@@ -12,8 +12,8 @@ if [ -e "$dst" ]; then
 fi
 
 mkdir -p "$dst"
-cp "$src"/{rc,theme,keybinds,bar,popups,media,notifs,menu,rules,autostart,dwindle,mouseresize,corners,network,colors}.lua "$dst"/
-cp "$src"/screenshot.sh "$src"/clip.sh "$src"/rofi.rasi "$dst"/ && chmod +x "$dst"/screenshot.sh "$dst"/clip.sh
+cp "$src"/{rc,theme,keybinds,bar,popups,media,notifs,menu,rules,autostart,dwindle,mouseresize,corners,network,colors,apptheme}.lua "$dst"/
+cp "$src"/screenshot.sh "$src"/clip.sh "$src"/lock.sh "$src"/rofi.rasi "$dst"/ && chmod +x "$dst"/screenshot.sh "$dst"/clip.sh "$dst"/lock.sh
 
 echo "Syntax check:"
 awesome -k "$dst/rc.lua"
