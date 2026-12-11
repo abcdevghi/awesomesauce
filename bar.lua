@@ -567,33 +567,6 @@ return function(s)
     local gpu_block = monitor_block(popups.gpu, gpu_mon_cmd)
     local mem_block = monitor_block(popups.mem, sys_mon_cmd)
 
-    local function sink(args)
-        return function()
-            awful.spawn.easy_async(args, function() awesome.emit_signal("volume::update") end)
-        end
-    end
-    local vol_block = bind(block(pad(popups.vol.widget)), {
-        [1] = function() controlcenter.toggle_tab("out", s) end,
-        [2] = sink({ "wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "toggle" }),
-        [3] = run("pavucontrol"),
-        [4] = sink({ "wpctl", "set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", "5%+" }),
-        [5] = sink({ "wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", "5%-" }),
-    })
-
-    local notif_block = bind(block(pad(wibox.widget({ notifs.widget, strategy = "min", width = dpi(26),
-        widget = wibox.container.constraint }))), {
-        [1] = function() notifs.popup.toggle(s) end,
-        [2] = function() notifs.clear_all() end,
-        [3] = function() notifs.toggle_dnd() end,
-    })
-
-    local net_block = bind(block(pad(wibox.widget({ network.widget, strategy = "min", width = dpi(26),
-        widget = wibox.container.constraint }))), {
-        [1] = function() controlcenter.toggle_tab("wifi", s) end,
-        [2] = function() network.toggle_wifi() end,
-        [3] = run("nm-connection-editor"),
-    })
-
     -- Tray button (shown only while some app has a tray icon); opens the dropdown
     local tray_btn
     if s == screen.primary then
@@ -613,6 +586,26 @@ return function(s)
         tray_updaters[#tray_updaters + 1] = upd
         tray_btn.visible = false
     end
+
+    local notif_block = bind(block(pad(wibox.widget({ notifs.widget, strategy = "min", width = dpi(26),
+        widget = wibox.container.constraint }))), {
+        [1] = function() notifs.popup.toggle(s) end,
+        [2] = function() notifs.clear_all() end,
+        [3] = function() notifs.toggle_dnd() end,
+    })
+
+    local function sink(args)
+        return function()
+            awful.spawn.easy_async(args, function() awesome.emit_signal("volume::update") end)
+        end
+    end
+    local vol_block = bind(block(pad(popups.vol.widget)), {
+        [1] = function() controlcenter.toggle_tab("out", s) end,
+        [2] = sink({ "wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "toggle" }),
+        [3] = run("pavucontrol"),
+        [4] = sink({ "wpctl", "set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", "5%+" }),
+        [5] = sink({ "wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", "5%-" }),
+    })
 
     local clock_24h = true
     local clock = wibox.widget.textclock("%a %d/%m/%y %T", 1)
@@ -648,10 +641,12 @@ return function(s)
     })
 
     local right = wibox.layout.fixed.horizontal()
-    for _, b in ipairs({ media_block, cpu_block, gpu_block, mem_block, vol_block, notif_block, net_block }) do
+    for _, b in ipairs({ media_block, cpu_block, gpu_block, mem_block }) do
         right:add(b)
     end
     if tray_btn then right:add(tray_btn) end
+    right:add(notif_block)
+    right:add(vol_block)
     right:add(clock_block)
     right:add(power_block)
     restripe()
@@ -679,19 +674,12 @@ return function(s)
     highlight_with(clock_block, popups.calendar.popup)
     if tray_btn then highlight_with(tray_btn, tray_popup) end
 
-    awesome.connect_signal("controlcenter::changed", function(open, tab, scr)
+    awesome.connect_signal("controlcenter::changed", function(open, _, scr)
         local vb = by_outer[vol_block]
-        local nb = by_outer[net_block]
-        local on_here = open and scr == s
-        local v_on = on_here and (tab == "out" or tab == "in" or tab == "apps")
-        local n_on = on_here and (tab == "wifi" or tab == "bt")
+        local on = open and scr == s
         if vb then
-            vb.active = v_on
-            popups.util.fade(vb.bg, v_on and PILL_ACTIVE or vb.color, nil, v_on and ON_ACTIVE or TEXT)
-        end
-        if nb then
-            nb.active = n_on
-            popups.util.fade(nb.bg, n_on and PILL_ACTIVE or nb.color, nil, n_on and ON_ACTIVE or TEXT)
+            vb.active = on
+            popups.util.fade(vb.bg, on and PILL_ACTIVE or vb.color, nil, on and ON_ACTIVE or TEXT)
         end
     end)
 

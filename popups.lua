@@ -109,14 +109,18 @@ local function icon(text, w)
     return t
 end
 
+local BTN_H = dpi(28)
+
 local function button(text, fn, style)
     local tb = wibox.widget.textbox(text)
     tb.halign = "center"
+    tb.valign = "center"
     tb.font = FONT_T
     local w = wibox.widget({
         { { tb, strategy = "min", width = dpi(26), widget = wibox.container.constraint },
-          left = dpi(8), right = dpi(8), top = dpi(3), bottom = dpi(3), widget = wibox.container.margin },
-        bg = (style and style.bg) or C.hover, fg = C.fg, shape = rounded(dpi(4)),
+          left = dpi(8), right = dpi(8), widget = wibox.container.margin },
+        forced_height = BTN_H,
+        bg = (style and style.bg) or C.hover, fg = C.fg, shape = rounded(dpi(6)),
         widget = wibox.container.background,
     })
     w._bg0 = (style and style.bg) or C.hover
@@ -513,8 +517,11 @@ local tab_ui = {}
 for _, t in ipairs(TABS) do
     local tb = wibox.widget.textbox(t.icon)
     tb.halign = "center"
+    tb.valign = "center"
+    tb.font = FONT_T
     local w = wibox.widget({
-        { tb, top = dpi(5), bottom = dpi(5), widget = wibox.container.margin },
+        tb,
+        forced_height = BTN_H,
         bg = C.hover, fg = C.fg, shape = rounded(dpi(6)),
         widget = wibox.container.background,
     })
@@ -799,6 +806,6 @@ return {
         C = C, esc = esc, font = FONT_T, icon = icon, fade = fade, mix = mix, set_active = set_active, bind = bind, rounded = rounded, button = button,
         hover_row = hover_row, heading = heading, dim = dim, throttle = throttle,
         split_tsv = split_tsv, slider_row = slider_row, device_row = device_row,
-        new_popup = new_popup, reposition_visible = reposition_visible, BAR_H = BAR_H, BAR_TOTAL = BAR_TOTAL,
+        new_popup = new_popup, reposition_visible = reposition_visible, BAR_H = BAR_H, BAR_TOTAL = BAR_TOTAL, BTN_H = BTN_H,
     },
 }

@@ -135,9 +135,11 @@ local main_tab_ui = {}
 for _, t in ipairs(MAIN_TABS) do
     local tb = wibox.widget.textbox(t.label)
     tb.halign = "center"
+    tb.valign = "center"
     tb.font = P.font
     local w = wibox.widget({
-        { tb, top = dpi(5), bottom = dpi(5), widget = wibox.container.margin },
+        tb,
+        forced_height = P.BTN_H,
         bg = C.hover, fg = C.fg, shape = P.rounded(dpi(6)),
         widget = wibox.container.background,
     })
@@ -197,9 +199,11 @@ audio_sub_row.spacing = dpi(6)
 for _, t in ipairs(AUDIO_TABS) do
     local tb = wibox.widget.textbox(t.icon)
     tb.halign = "center"
+    tb.valign = "center"
     tb.font = P.font
     local w = wibox.widget({
-        { tb, top = dpi(5), bottom = dpi(5), widget = wibox.container.margin },
+        tb,
+        forced_height = P.BTN_H,
         bg = C.hover, fg = C.fg, shape = P.rounded(dpi(6)),
         widget = wibox.container.background,
     })
@@ -331,7 +335,6 @@ render_body = function()
     else
         local vd = Q.audio_data()
         if audio_tab == "in" then
-            body_box:add(P.heading("Input"))
             if #(vd.srcs or {}) == 0 then body_box:add(P.dim("No input devices found")) end
             for _, f in ipairs(vd.srcs or {}) do
                 body_box:add(P.device_row(f[2] or f[1], f[1] == vd.defsrc, function()
@@ -344,7 +347,6 @@ render_body = function()
                 end
             end
         elseif audio_tab == "out" then
-            body_box:add(P.heading("Output"))
             if #(vd.sinks or {}) == 0 then body_box:add(P.dim("No output devices found")) end
             for _, f in ipairs(vd.sinks or {}) do
                 body_box:add(P.device_row(f[2] or f[1], f[1] == vd.defsink, function()
@@ -352,7 +354,6 @@ render_body = function()
                 end))
             end
         else
-            body_box:add(P.heading("Applications"))
             if #(vd.apps or {}) == 0 then body_box:add(P.dim("No application is playing audio")) end
             for _, f in ipairs(vd.apps or {}) do
                 local idx = f[1]
