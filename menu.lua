@@ -7,6 +7,7 @@ local wibox = require("wibox")
 local hotkeys_popup = require("awful.hotkeys_popup")
 local colors = require("colors")
 local dwindle = require("dwindle")
+local master = require("master")
 
 local terminal = "kitty"
 local editor = os.getenv("EDITOR") or "nano"
@@ -27,21 +28,13 @@ local awesome_menu = {
     { "󰌌  hotkeys", function() hotkeys_popup.show_help(nil, awful.screen.focused()) end },
     { "󰋖  manual", terminal .. " -e man awesome" },
     { "󰏫  edit config", editor_cmd .. " " .. awesome.conffile },
-    { "󰕰  switch layout (tile / dwindle)", function() awful.layout.inc(1) end },
+    { "󰕰  switch layout (master / dwindle)", function() awful.layout.inc(1) end },
     { "󰃢  reset layout splits", function()
         local s = awful.screen.focused()
         if awful.layout.get(s) == dwindle then
             dwindle.reset(s)
-        elseif s and s.selected_tag then
-            local t = s.selected_tag
-            t.master_width_factor = 0.5
-            t.master_count = 1
-            t.column_count = 1
-            for _, c in ipairs(t:clients()) do
-                c._allow_maximize = false
-                c.maximized = false
-                awful.client.setwfact(0.5, c)
-            end
+        else
+            master.reset(s)
         end
     end },
     { "󰑓  restart", awesome.restart },

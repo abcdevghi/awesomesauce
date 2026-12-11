@@ -31,8 +31,8 @@ end
 -- Theme / layouts -------------------------------------------------------
 beautiful.init(gears.filesystem.get_configuration_dir() .. "theme.lua")
 
--- Master-stack default (`tile`), with dwindle kept available via layout toggle
-awful.layout.layouts = { awful.layout.suit.tile, require("dwindle") }
+-- Master-stack (2 left masters by default), with dwindle kept available via Mod+\
+awful.layout.layouts = { require("master"), require("dwindle") }
 
 -- Notification daemon + history (needs the theme loaded first)
 require("notifs")

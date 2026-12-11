@@ -3,6 +3,7 @@ local awful = require("awful")
 local hotkeys_popup = require("awful.hotkeys_popup")
 local menubar = require("menubar")
 local dwindle = require("dwindle")
+local master = require("master")
 local mouseresize = require("mouseresize")
 local mainmenu = require("menu")
 local colors = require("colors")
@@ -126,13 +127,7 @@ local function resize_active(dx, dy)
     elseif awful.layout.get(c.screen) == dwindle then
         dwindle.adjust(c, dx, dy)
     else
-        local wa = c.screen.workarea
-        if dx ~= 0 then
-            awful.tag.incmwfact(dx / math.max(1, wa.width), c.screen.selected_tag)
-        end
-        if dy ~= 0 then
-            awful.client.incwfact(dy / math.max(1, wa.height), c)
-        end
+        master.adjust(c, dx, dy)
     end
 end
 
@@ -140,18 +135,8 @@ local function reset_layout(s)
     s = s or awful.screen.focused()
     if awful.layout.get(s) == dwindle then
         dwindle.reset(s)
-        return
-    end
-    local t = s and s.selected_tag
-    if t then
-        t.master_width_factor = 0.5
-        t.master_count = 1
-        t.column_count = 1
-        for _, c in ipairs(t:clients()) do
-            c._allow_maximize = false
-            c.maximized = false
-            awful.client.setwfact(0.5, c)
-        end
+    else
+        master.reset(s)
     end
 end
 
@@ -331,17 +316,17 @@ M.globalkeys = gears.table.join(
     key({ mod, shift }, "bracketright", function() resize_active(0, 40) end, "grow height / move divider down", "layout"),
     key({ mod }, "bracketleft", function() resize_active(-40, 0) end, "shrink master / move divider left", "layout"),
     key({ mod, shift }, "bracketleft", function() resize_active(0, -40) end, "shrink height / move divider up", "layout"),
-    key({ mod }, "i", function() awful.tag.incnmaster(1, nil, true) end, "add master window", "layout"),
-    key({ mod, shift }, "i", function() awful.tag.incnmaster(-1, nil, true) end, "remove master window", "layout"),
-    key({ mod }, "backslash", function() awful.layout.inc(1) end, "switch layout (tile / dwindle)", "layout"),
+    key({ mod }, "i", function() master.inc_master(awful.screen.focused(), 1) end, "add left master window", "layout"),
+    key({ mod, shift }, "i", function() master.inc_master(awful.screen.focused(), -1) end, "remove left master window", "layout"),
+    key({ mod }, "backslash", function() awful.layout.inc(1) end, "switch layout (master / dwindle)", "layout"),
     key({ mod }, "slash", function()
         local s = awful.screen.focused()
         if awful.layout.get(s) == dwindle then
             dwindle.toggle_split(client.focus)
         else
-            awful.tag.incncol(1, nil, true)
+            master.cycle_ncol(s)
         end
-    end, "toggle split / add stack column", "layout"),
+    end, "toggle split / stack columns", "layout"),
     key({ mod }, "equal", function() reset_layout(awful.screen.focused()) end, "reset layout splits & ratios", "layout"),
     key({ mod, ctrl }, "m", function()
         local c = awful.client.restore()
@@ -427,9 +412,7 @@ M.clientkeys = gears.table.join(
         if awful.layout.get(c.screen) == dwindle then
             dwindle.toggle_monocle(c)
         else
-            c._allow_maximize = not c.maximized
-            c.maximized = not c.maximized
-            c:raise()
+            master.toggle_monocle(c)
         end
     end, "maximize (keep bar)", "window"),
     key({ mod }, "d", toggle_floating, "toggle floating", "window"),
@@ -437,9 +420,9 @@ M.clientkeys = gears.table.join(
         if awful.layout.get(c.screen) == dwindle then
             dwindle.toggle_pseudo(c)
         else
-            toggle_floating(c)
+            master.toggle_pseudo(c)
         end
-    end, "toggle pseudo-tiling / floating", "window"),
+    end, "toggle pseudo-tiling", "window"),
     key({ mod, shift }, "grave", toggle_client_scratch, "send/remove window to scratchpad", "window"),
     key({ mod, alt }, "c", function(c)
         c.floating = true
