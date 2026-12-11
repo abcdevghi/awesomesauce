@@ -75,8 +75,14 @@ local function prune(node, keep_set)
     return node
 end
 
+local function node_axis(node, w, h)
+    local ax = (w >= h) and "v" or "h"
+    if node.flipped then ax = (ax == "v") and "h" or "v" end
+    return ax
+end
+
 -- Compute leaf and split-node rectangles without padding.
-local function layout_tree(node, x, y, w, h, geos, rects, parents)
+local function layout_tree(node, x, y, w, h, geos, rects, parents, axes)
     if not node then return end
     if rects then rects[node] = { x = x, y = y, w = w, h = h } end
     if node.client then
@@ -87,23 +93,23 @@ local function layout_tree(node, x, y, w, h, geos, rects, parents)
         parents[node.first] = node
         parents[node.second] = node
     end
+    local ax = node_axis(node, w, h)
+    if axes then axes[node] = ax end
     local r = node.ratio or 0.5
-    if node.axis == "v" then
+    if ax == "v" then
         local cw = math.floor(w * r)
-        layout_tree(node.first, x, y, cw, h, geos, rects, parents)
-        layout_tree(node.second, x + cw, y, w - cw, h, geos, rects, parents)
+        layout_tree(node.first, x, y, cw, h, geos, rects, parents, axes)
+        layout_tree(node.second, x + cw, y, w - cw, h, geos, rects, parents, axes)
     else
         local ch = math.floor(h * r)
-        layout_tree(node.first, x, y, w, ch, geos, rects, parents)
-        layout_tree(node.second, x, y + ch, w, h - ch, geos, rects, parents)
+        layout_tree(node.first, x, y, w, ch, geos, rects, parents, axes)
+        layout_tree(node.second, x, y + ch, w, h - ch, geos, rects, parents, axes)
     end
 end
 
 -- Split target leaf `target_c` (in-place on its parent slot or root) with `new_c`.
-local function split_leaf(root, target_c, new_c, wa)
+local function split_leaf(root, target_c, new_c)
     if not root then return { client = new_c } end
-    local geos = {}
-    layout_tree(root, wa.x, wa.y, wa.width, wa.height, geos)
     local leaf, parent = find_leaf(root, target_c, nil)
     if not leaf then
         local leaves = {}
@@ -112,10 +118,8 @@ local function split_leaf(root, target_c, new_c, wa)
         if not leaf then return { client = new_c } end
         _, parent = find_leaf(root, leaf.client, nil)
     end
-    local g = geos[leaf.client] or { w = wa.width, h = wa.height }
-    local ax = (g.w >= g.h) and "v" or "h"
     local split_node = {
-        axis = ax,
+        flipped = false,
         ratio = 0.5,
         first = leaf,
         second = { client = new_c },
@@ -207,7 +211,7 @@ local function sync_tree(key, cls, wa)
                     end
                 end
             end
-            root = split_leaf(root, target, c, wa)
+            root = split_leaf(root, target, c)
             in_tree[c] = true
             last_added = c
         end
@@ -285,8 +289,8 @@ function M.begin(c, px, py)
     local root = sync_tree(key, cls, wa)
     if not root then return nil end
 
-    local geos, rects, parents = {}, {}, {}
-    layout_tree(root, wa.x, wa.y, wa.width, wa.height, geos, rects, parents)
+    local geos, rects, parents, axes = {}, {}, {}, {}
+    layout_tree(root, wa.x, wa.y, wa.width, wa.height, geos, rects, parents, axes)
 
     local leaf = find_leaf(root, c, nil)
     if not leaf then return nil end
@@ -298,7 +302,7 @@ function M.begin(c, px, py)
     while parents[cur] do
         local p = parents[cur]
         local is_first = (p.first == cur)
-        if p.axis == "v" then
+        if axes[p] == "v" then
             if is_first and not right_n then right_n = p
             elseif not is_first and not left_n then left_n = p end
         else
@@ -367,7 +371,7 @@ function M.toggle_split(c)
     if not root then return false end
     local _, parent = find_leaf(root, c, nil)
     if not parent then return false end
-    parent.axis = (parent.axis == "v") and "h" or "v"
+    parent.flipped = not parent.flipped
     awful.layout.arrange(s)
     return true
 end
