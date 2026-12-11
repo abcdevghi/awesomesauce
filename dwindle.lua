@@ -29,8 +29,15 @@ local function area(wa)
     return { x = wa.x + inset, y = wa.y + inset, width = wa.width - 2 * inset, height = wa.height - 2 * inset }
 end
 
+local function resolve_screen(s)
+    if type(s) == "number" then return screen[s] end
+    if s and s.valid then return s end
+    return awful.screen.focused()
+end
+
 local function tree_key(s)
-    return s.selected_tag or s
+    s = resolve_screen(s)
+    return (s and s.selected_tag) or s
 end
 
 local function collect_leaves(node, out)
@@ -215,7 +222,7 @@ end
 
 function M.arrange(p)
     local cls = p.clients
-    local s = p.screen
+    local s = resolve_screen(p.screen)
     local key = tree_key(s)
     if #cls == 0 then
         trees[key] = nil
@@ -271,7 +278,7 @@ end
 -- around pointer (px, py), matching Hyprland dwindle corner/edge resizing.
 function M.begin(c, px, py)
     if not c or not c.valid then return nil end
-    local s = c.screen
+    local s = resolve_screen(c.screen)
     local key = tree_key(s)
     local wa = area(s.workarea)
     local cls = s.tiled_clients or awful.client.tiled(s)
@@ -353,7 +360,7 @@ end
 -- Hyprland togglesplit: flip the parent split axis (vertical <-> horizontal) of focused window
 function M.toggle_split(c)
     if not c or not c.valid or c.floating then return false end
-    local s = c.screen
+    local s = resolve_screen(c.screen)
     local key = tree_key(s)
     local cls = s.tiled_clients or awful.client.tiled(s)
     local root = sync_tree(key, cls, area(s.workarea))
@@ -412,7 +419,7 @@ end)
 
 -- Rebuild 50/50 BSP tree and clear per-client pseudo/monocle overrides
 function M.reset(s)
-    s = s or awful.screen.focused()
+    s = resolve_screen(s)
     if not s then return end
     local key = tree_key(s)
     trees[key] = nil
