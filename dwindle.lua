@@ -1,15 +1,26 @@
--- Hyprland-style dwindle layout with per-window split ratios, smart aspect-ratio
--- splitting, togglesplit, pseudo-tiling, and monocle (maximize keeping bar).
--- Gaps: theme.window_gap between windows, theme.edge_gap to the screen edges.
+-- Hyprland-style BSP dwindle layout:
+--   * New tiled windows split the currently focused tiled window along its longer
+--     axis (w >= h -> vertical split, else horizontal) in a persistent binary tree.
+--   * Closing/floating a window collapses only its parent split and promotes its sibling.
+--   * Swaps (drag-swap, Mod+Shift+Arrows, Mod+Ctrl+Return) swap leaves inside the tree.
+--   * Supports per-split ratios, togglesplit (Mod+/), pseudo-tiling (Mod+Shift+d),
+--     monocle (Mod+Shift+f), and 1:1 edge-drag / keyboard resizing.
 local awful = require("awful")
 local beautiful = require("beautiful")
 
-local ratio = setmetatable({}, { __mode = "k" })   -- client -> share of its own split
-local flipped = setmetatable({}, { __mode = "k" }) -- client -> bool (togglesplit)
-local pseudo = setmetatable({}, { __mode = "k" })  -- client -> { width, height }
-local monocle = setmetatable({}, { __mode = "k" }) -- client -> bool (Hyprland fullscreen 1)
 local M = { name = "dwindle" }
-local EPS = 2
+
+local trees = setmetatable({}, { __mode = "k" })       -- tag/screen -> root BSP node
+local prev_orders = setmetatable({}, { __mode = "k" }) -- tag/screen -> ordered client list
+local focus_tick = setmetatable({}, { __mode = "k" })  -- client -> monotonic focus timestamp
+local pseudo = setmetatable({}, { __mode = "k" })      -- client -> { width, height }
+local monocle = setmetatable({}, { __mode = "k" })     -- client -> bool (Hyprland fullscreen 1)
+
+local tick = 0
+client.connect_signal("focus", function(c)
+    tick = tick + 1
+    focus_tick[c] = tick
+end)
 
 local function area(wa)
     local wg = beautiful.window_gap or 4
@@ -18,43 +29,205 @@ local function area(wa)
     return { x = wa.x + inset, y = wa.y + inset, width = wa.width - 2 * inset, height = wa.height - 2 * inset }
 end
 
-local function pick_axis(c, w, h)
-    local ax = (w >= h) and "v" or "h"
-    if flipped[c] then ax = (ax == "v") and "h" or "v" end
-    return ax
+local function tree_key(s)
+    return s.selected_tag or s
 end
 
-local function compute(cls, wa)
-    local geos, regions, axes = {}, {}, {}
-    local x, y, w, h = wa.x, wa.y, wa.width, wa.height
-    local n = #cls
-    for i, c in ipairs(cls) do
-        regions[c] = { x = x, y = y, w = w, h = h }
-        if i == n then
-            geos[c] = { x = x, y = y, w = w, h = h }
-        else
-            local r = ratio[c] or 0.5
-            local ax = pick_axis(c, w, h)
-            axes[c] = ax
-            if ax == "v" then
-                local cw = math.floor(w * r)
-                geos[c] = { x = x, y = y, w = cw, h = h }
-                x, w = x + cw, w - cw
-            else
-                local ch = math.floor(h * r)
-                geos[c] = { x = x, y = y, w = w, h = ch }
-                y, h = y + ch, h - ch
+local function collect_leaves(node, out)
+    if not node then return end
+    if node.client then
+        out[#out + 1] = node
+    else
+        collect_leaves(node.first, out)
+        collect_leaves(node.second, out)
+    end
+end
+
+local function find_leaf(node, c, parent)
+    if not node then return nil, nil end
+    if node.client then
+        if node.client == c then return node, parent end
+        return nil, nil
+    end
+    local l, p = find_leaf(node.first, c, node)
+    if l then return l, p end
+    return find_leaf(node.second, c, node)
+end
+
+-- Prune leaves not in `keep_set`, collapsing redundant single-child split nodes.
+local function prune(node, keep_set)
+    if not node then return nil end
+    if node.client then
+        return keep_set[node.client] and node or nil
+    end
+    local f = prune(node.first, keep_set)
+    local sc = prune(node.second, keep_set)
+    if not f then return sc end
+    if not sc then return f end
+    node.first, node.second = f, sc
+    return node
+end
+
+-- Compute leaf and split-node rectangles without padding.
+local function layout_tree(node, x, y, w, h, geos, rects, parents)
+    if not node then return end
+    if rects then rects[node] = { x = x, y = y, w = w, h = h } end
+    if node.client then
+        geos[node.client] = { x = x, y = y, w = w, h = h }
+        return
+    end
+    if parents then
+        parents[node.first] = node
+        parents[node.second] = node
+    end
+    local r = node.ratio or 0.5
+    if node.axis == "v" then
+        local cw = math.floor(w * r)
+        layout_tree(node.first, x, y, cw, h, geos, rects, parents)
+        layout_tree(node.second, x + cw, y, w - cw, h, geos, rects, parents)
+    else
+        local ch = math.floor(h * r)
+        layout_tree(node.first, x, y, w, ch, geos, rects, parents)
+        layout_tree(node.second, x, y + ch, w, h - ch, geos, rects, parents)
+    end
+end
+
+-- Split target leaf `target_c` (in-place on its parent slot or root) with `new_c`.
+local function split_leaf(root, target_c, new_c, wa)
+    if not root then return { client = new_c } end
+    local geos = {}
+    layout_tree(root, wa.x, wa.y, wa.width, wa.height, geos)
+    local leaf, parent = find_leaf(root, target_c, nil)
+    if not leaf then
+        local leaves = {}
+        collect_leaves(root, leaves)
+        leaf = leaves[#leaves]
+        if not leaf then return { client = new_c } end
+        _, parent = find_leaf(root, leaf.client, nil)
+    end
+    local g = geos[leaf.client] or { w = wa.width, h = wa.height }
+    local ax = (g.w >= g.h) and "v" or "h"
+    local split_node = {
+        axis = ax,
+        ratio = 0.5,
+        first = leaf,
+        second = { client = new_c },
+    }
+    if not parent then
+        return split_node
+    elseif parent.first == leaf then
+        parent.first = split_node
+    else
+        parent.second = split_node
+    end
+    return root
+end
+
+-- Keep BSP leaves synchronized with AwesomeWM's tiled client list & swaps.
+local function sync_tree(key, cls, wa)
+    if #cls == 0 then
+        trees[key] = nil
+        prev_orders[key] = {}
+        return nil
+    end
+
+    local in_cls = {}
+    for _, c in ipairs(cls) do in_cls[c] = true end
+
+    local root = prune(trees[key], in_cls)
+
+    -- Handle client reordering (from c:swap / swap.bydirection / Mod+LMB drag)
+    local prev = prev_orders[key]
+    if root and prev and #prev == #cls then
+        local same_set = true
+        for _, c in ipairs(prev) do
+            if not in_cls[c] then same_set = false; break end
+        end
+        if same_set then
+            local cur = {}
+            for i, c in ipairs(prev) do cur[i] = c end
+            for i = 1, #cls do
+                if cur[i] ~= cls[i] then
+                    for j = i + 1, #cls do
+                        if cur[j] == cls[i] then
+                            local a, b = cur[i], cur[j]
+                            local la = find_leaf(root, a, nil)
+                            local lb = find_leaf(root, b, nil)
+                            if la and lb then
+                                la.client, lb.client = lb.client, la.client
+                            end
+                            cur[i], cur[j] = cur[j], cur[i]
+                            break
+                        end
+                    end
+                end
             end
         end
     end
-    return geos, regions, axes
+
+    -- Add newly appearing tiled clients:
+    -- * Single new client -> split the most recently focused existing leaf.
+    -- * Multi-client batch (startup/restart) -> chain along last added leaf.
+    local in_tree = {}
+    do
+        local leaves = {}
+        collect_leaves(root, leaves)
+        for _, l in ipairs(leaves) do in_tree[l.client] = true end
+    end
+
+    local new_count = 0
+    for _, c in ipairs(cls) do
+        if not in_tree[c] then new_count = new_count + 1 end
+    end
+
+    local last_added
+    for _, c in ipairs(cls) do
+        if not in_tree[c] then
+            local target
+            if root then
+                if new_count > 1 and last_added then
+                    target = last_added
+                else
+                    local best_tick = -1
+                    local leaves = {}
+                    collect_leaves(root, leaves)
+                    for _, l in ipairs(leaves) do
+                        local t = focus_tick[l.client] or 0
+                        if t > best_tick then
+                            best_tick = t
+                            target = l.client
+                        end
+                    end
+                end
+            end
+            root = split_leaf(root, target, c, wa)
+            in_tree[c] = true
+            last_added = c
+        end
+    end
+
+    trees[key] = root
+    local order = {}
+    for i, c in ipairs(cls) do order[i] = c end
+    prev_orders[key] = order
+    return root
 end
 
 function M.arrange(p)
     local cls = p.clients
-    if #cls == 0 then return end
+    local s = p.screen
+    local key = tree_key(s)
+    if #cls == 0 then
+        trees[key] = nil
+        prev_orders[key] = {}
+        return
+    end
+
     local wa = area(p.workarea)
-    local geos = compute(cls, wa)
+    local root = sync_tree(key, cls, wa)
+    local geos = {}
+    layout_tree(root, wa.x, wa.y, wa.width, wa.height, geos)
+
     local half = math.floor((beautiful.window_gap or 4) / 2)
 
     local mono
@@ -71,7 +244,7 @@ function M.arrange(p)
                 height = math.max(1, wa.height - 2 * half - 2 * bw),
             }
         else
-            local g = geos[c]
+            local g = geos[c] or { x = wa.x, y = wa.y, w = wa.width, h = wa.height }
             local max_w = math.max(1, g.w - 2 * half - 2 * bw)
             local max_h = math.max(1, g.h - 2 * half - 2 * bw)
             local ps = pseudo[c]
@@ -94,78 +267,82 @@ function M.arrange(p)
     end
 end
 
--- Start a resize of window c. The dividers on the window's edges nearest to (px, py)
--- are picked (Hyprland style): the left or right divider for horizontal drags, the top
--- or bottom one for vertical drags. Without a pointer the right/bottom ones are preferred.
+-- Find the nearest horizontal and vertical BSP divider nodes bordering client `c`
+-- around pointer (px, py), matching Hyprland dwindle corner/edge resizing.
 function M.begin(c, px, py)
+    if not c or not c.valid then return nil end
     local s = c.screen
-    local list = s.tiled_clients or awful.client.tiled(s)
-    local found
-    for _, v in ipairs(list) do
-        if v == c then found = true; break end
-    end
-    if not found then return nil end
+    local key = tree_key(s)
+    local wa = area(s.workarea)
+    local cls = s.tiled_clients or awful.client.tiled(s)
+    local root = sync_tree(key, cls, wa)
+    if not root then return nil end
 
-    local geos, regions, axes = compute(list, area(s.workarea))
+    local geos, rects, parents = {}, {}, {}
+    layout_tree(root, wa.x, wa.y, wa.width, wa.height, geos, rects, parents)
+
+    local leaf = find_leaf(root, c, nil)
+    if not leaf then return nil end
     local g = geos[c]
-    local mx, my = g.x + g.w / 2, g.y + g.h / 2
-    local left, right, top, bottom
-    for k = 1, #list - 1 do
-        local gk, rk = geos[list[k]], regions[list[k]]
-        if axes[list[k]] == "v" then
-            local x = gk.x + gk.w
-            if my >= rk.y and my <= rk.y + rk.h then
-                if math.abs(x - g.x) <= EPS then left = k
-                elseif math.abs(x - (g.x + g.w)) <= EPS then right = k end
-            end
+    if not g then return nil end
+
+    local left_n, right_n, top_n, bottom_n
+    local cur = leaf
+    while parents[cur] do
+        local p = parents[cur]
+        local is_first = (p.first == cur)
+        if p.axis == "v" then
+            if is_first and not right_n then right_n = p
+            elseif not is_first and not left_n then left_n = p end
         else
-            local y = gk.y + gk.h
-            if mx >= rk.x and mx <= rk.x + rk.w then
-                if math.abs(y - g.y) <= EPS then top = k
-                elseif math.abs(y - (g.y + g.h)) <= EPS then bottom = k end
-            end
+            if is_first and not bottom_n then bottom_n = p
+            elseif not is_first and not top_n then top_n = p end
         end
+        cur = p
     end
 
-    local hk, vk
-    if px then hk = (px < mx) and (left or right) or (right or left) else hk = right or left end
-    if py then vk = (py < my) and (top or bottom) or (bottom or top) else vk = bottom or top end
-    if not hk and not vk then return nil end
+    local mx, my = g.x + g.w / 2, g.y + g.h / 2
+    local hn = px and ((px < mx) and (left_n or right_n) or (right_n or left_n)) or (right_n or left_n)
+    local vn = py and ((py < my) and (top_n or bottom_n) or (bottom_n or top_n)) or (bottom_n or top_n)
+    if not hn and not vn then return nil end
+
     return {
-        s = s, list = list, hk = hk, vk = vk,
-        r0_h = hk and (ratio[list[hk]] or 0.5) or nil,
-        w0_h = hk and regions[list[hk]].w or nil,
-        r0_v = vk and (ratio[list[vk]] or 0.5) or nil,
-        h0_v = vk and regions[list[vk]].h or nil,
+        s = s,
+        hn = hn,
+        vn = vn,
+        r0_h = hn and (hn.ratio or 0.5) or nil,
+        w0_h = hn and rects[hn] and rects[hn].w or nil,
+        r0_v = vn and (vn.ratio or 0.5) or nil,
+        h0_v = vn and rects[vn] and rects[vn].h or nil,
     }
 end
 
--- Move the picked dividers by absolute offset from drag start (1:1 pointer tracking, no drift)
 function M.drag_abs(st, total_dx, total_dy)
-    if st.hk and st.w0_h and st.w0_h > 0 then
-        ratio[st.list[st.hk]] = math.min(0.9, math.max(0.1, st.r0_h + total_dx / st.w0_h))
+    if st.hn and st.w0_h and st.w0_h > 0 then
+        st.hn.ratio = math.min(0.9, math.max(0.1, st.r0_h + total_dx / st.w0_h))
     end
-    if st.vk and st.h0_v and st.h0_v > 0 then
-        ratio[st.list[st.vk]] = math.min(0.9, math.max(0.1, st.r0_v + total_dy / st.h0_v))
+    if st.vn and st.h0_v and st.h0_v > 0 then
+        st.vn.ratio = math.min(0.9, math.max(0.1, st.r0_v + total_dy / st.h0_v))
     end
     awful.layout.arrange(st.s)
 end
 
--- Move the picked dividers by incremental dx / dy pixels
 function M.drag(st, dx, dy)
-    local _, regions = compute(st.list, area(st.s.workarea))
-    local function bump(k, delta, size)
-        local owner = st.list[k]
-        if owner and size > 0 then
-            ratio[owner] = math.min(0.9, math.max(0.1, (ratio[owner] or 0.5) + delta / size))
-        end
+    local key = tree_key(st.s)
+    local root = trees[key]
+    if not root then return end
+    local wa = area(st.s.workarea)
+    local geos, rects = {}, {}
+    layout_tree(root, wa.x, wa.y, wa.width, wa.height, geos, rects)
+    if st.hn and dx ~= 0 and rects[st.hn] and rects[st.hn].w > 0 then
+        st.hn.ratio = math.min(0.9, math.max(0.1, (st.hn.ratio or 0.5) + dx / rects[st.hn].w))
     end
-    if st.hk and dx ~= 0 then bump(st.hk, dx, regions[st.list[st.hk]].w) end
-    if st.vk and dy ~= 0 then bump(st.vk, dy, regions[st.list[st.vk]].h) end
+    if st.vn and dy ~= 0 and rects[st.vn] and rects[st.vn].h > 0 then
+        st.vn.ratio = math.min(0.9, math.max(0.1, (st.vn.ratio or 0.5) + dy / rects[st.vn].h))
+    end
     awful.layout.arrange(st.s)
 end
 
--- Keyboard nudge
 function M.adjust(c, dx, dy)
     local st = M.begin(c)
     if not st then return false end
@@ -173,19 +350,17 @@ function M.adjust(c, dx, dy)
     return true
 end
 
--- Hyprland togglesplit: flip split direction (vertical <-> horizontal)
+-- Hyprland togglesplit: flip the parent split axis (vertical <-> horizontal) of focused window
 function M.toggle_split(c)
     if not c or not c.valid or c.floating then return false end
     local s = c.screen
-    local list = s.tiled_clients or awful.client.tiled(s)
-    local idx
-    for i, v in ipairs(list) do
-        if v == c then idx = i; break end
-    end
-    if not idx then return false end
-    local owner = (idx < #list) and list[idx] or list[idx - 1]
-    if not owner then return false end
-    flipped[owner] = not flipped[owner]
+    local key = tree_key(s)
+    local cls = s.tiled_clients or awful.client.tiled(s)
+    local root = sync_tree(key, cls, area(s.workarea))
+    if not root then return false end
+    local _, parent = find_leaf(root, c, nil)
+    if not parent then return false end
+    parent.axis = (parent.axis == "v") and "h" or "v"
     awful.layout.arrange(s)
     return true
 end
@@ -235,20 +410,14 @@ client.connect_signal("property::fullscreen", function(c)
     if c.fullscreen and monocle[c] then monocle[c] = nil end
 end)
 
-client.connect_signal("property::floating", function(c)
-    if c.floating and monocle[c] then monocle[c] = nil end
-end)
-client.connect_signal("property::fullscreen", function(c)
-    if c.fullscreen and monocle[c] then monocle[c] = nil end
-end)
-
--- Reset split ratios, flips, pseudo, and monocle on a screen back to 50/50
+-- Rebuild 50/50 BSP tree and clear per-client pseudo/monocle overrides
 function M.reset(s)
     s = s or awful.screen.focused()
     if not s then return end
+    local key = tree_key(s)
+    trees[key] = nil
+    prev_orders[key] = nil
     for _, c in ipairs(s.clients) do
-        ratio[c] = nil
-        flipped[c] = nil
         pseudo[c] = nil
         monocle[c] = nil
     end
