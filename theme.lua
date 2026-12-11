@@ -29,8 +29,8 @@ theme.fg_minimize = subtext0
 theme.bg_systray  = crust -- opaque: the tray is an X child window and cannot be translucent (alpha 0 draws black). Tune to match the bar
 theme.systray_icon_spacing = 6
 
--- i3: default_border pixel 0, no gaps
-theme.useless_gap   = 5
+-- Tight window gaps matching the rice
+theme.useless_gap   = 3
 theme.border_width  = 1  -- Windows 11 style 1 px outline
 theme.border_normal = surface0 -- unfocused: very subtle
 theme.border_focus  = overlay0 -- focused: a bit brighter (use sapphire for an accent outline)

@@ -31,8 +31,8 @@ end
 -- Theme / layouts -------------------------------------------------------
 beautiful.init(gears.filesystem.get_configuration_dir() .. "theme.lua")
 
--- Dwindle only (replaces autotiling); individual windows can still float (Mod+d)
-awful.layout.layouts = { require("dwindle") }
+-- Master-stack default (`tile`), with dwindle kept available via layout toggle
+awful.layout.layouts = { awful.layout.suit.tile, require("dwindle") }
 
 -- Notification daemon + history (needs the theme loaded first)
 require("notifs")
@@ -52,7 +52,7 @@ awful.rules.rules = require("rules")(keybinds.clientkeys, keybinds.clientbuttons
 
 -- Signals ---------------------------------------------------------------
 client.connect_signal("manage", function(c)
-    -- i3-like: new windows do not steal the master slot
+    -- New windows join the stack instead of stealing the master slot
     if not awesome.startup then awful.client.setslave(c) end
     if awesome.startup and not c.size_hints.user_position
         and not c.size_hints.program_position then
@@ -62,6 +62,7 @@ end)
 
 -- Apps (kitty, ...) that ask to start maximized stay tiled instead
 local function unmaximize(c)
+    if c._allow_maximize then return end
     if c.maximized then c.maximized = false end
     if c.maximized_horizontal then c.maximized_horizontal = false end
     if c.maximized_vertical then c.maximized_vertical = false end

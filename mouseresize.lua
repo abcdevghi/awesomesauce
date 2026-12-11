@@ -13,20 +13,25 @@ end
 
 function M.start(c)
     if not c or not c.valid or c.fullscreen then return end
+    local layout = awful.layout.get(c.screen)
+    local is_dwindle = (not c.floating) and (layout == dwindle)
+    if (not c.floating) and (not is_dwindle) and (layout ~= awful.layout.suit.floating) then
+        awful.mouse.client.resize(c)
+        return
+    end
     local start = mouse.coords()
-    local tiled = (not c.floating) and awful.layout.get(c.screen) == dwindle
     local g0 = c:geometry()
     local left = start.x < g0.x + g0.width / 2
     local top = start.y < g0.y + g0.height / 2
-    local st = tiled and dwindle.begin(c, start.x, start.y)
-    if tiled and not st then return end
+    local st = is_dwindle and dwindle.begin(c, start.x, start.y)
+    if is_dwindle and not st then return end
 
     local cursor = (top and "top_" or "bottom_") .. (left and "left_corner" or "right_corner")
 
     mousegrabber.run(function(m)
         if not m.buttons[3] or not c.valid then return false end
         local dx, dy = m.x - start.x, m.y - start.y
-        if tiled then
+        if is_dwindle then
             dwindle.drag_abs(st, dx, dy)
         else
             local x, y, w, h = g0.x, g0.y, g0.width, g0.height
@@ -43,7 +48,7 @@ end
 
 function M.start_move(c)
     if not c or not c.valid or c.fullscreen then return end
-    if c.floating or awful.layout.get(c.screen) ~= dwindle then
+    if c.floating or awful.layout.get(c.screen) == awful.layout.suit.floating then
         awful.mouse.client.move(c)
         return
     end

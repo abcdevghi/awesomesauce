@@ -27,7 +27,23 @@ local awesome_menu = {
     { "󰌌  hotkeys", function() hotkeys_popup.show_help(nil, awful.screen.focused()) end },
     { "󰋖  manual", terminal .. " -e man awesome" },
     { "󰏫  edit config", editor_cmd .. " " .. awesome.conffile },
-    { "󰃢  reset dwindle splits", function() dwindle.reset(awful.screen.focused()) end },
+    { "󰕰  switch layout (tile / dwindle)", function() awful.layout.inc(1) end },
+    { "󰃢  reset layout splits", function()
+        local s = awful.screen.focused()
+        if awful.layout.get(s) == dwindle then
+            dwindle.reset(s)
+        elseif s and s.selected_tag then
+            local t = s.selected_tag
+            t.master_width_factor = 0.5
+            t.master_count = 1
+            t.column_count = 1
+            for _, c in ipairs(t:clients()) do
+                c._allow_maximize = false
+                c.maximized = false
+                awful.client.setwfact(0.5, c)
+            end
+        end
+    end },
     { "󰑓  restart", awesome.restart },
     { "󰍃  quit", function() awesome.quit() end },
 }
