@@ -15,6 +15,7 @@ local st = {
     length = 0, pos = 0, player = "", instance = "",
 }
 local players = {} -- instance -> { instance, name, status, artist, title, album, art, length }
+local pinned_instance = nil -- nil = auto priority (Sonora > Spotify > other)
 
 local function fmt_time(sec)
     sec = math.max(0, math.floor(sec or 0))
@@ -237,6 +238,9 @@ cover_frame = wibox.widget({
 })
 
 local player_label = P.dim("")
+local switcher_row = wibox.layout.fixed.horizontal()
+switcher_row.spacing = dpi(4)
+switcher_row.visible = false
 local big_title = wibox.widget.textbox()
 big_title.ellipsize = "end"
 big_title.font = P.font
@@ -312,6 +316,7 @@ meta_box.spacing = dpi(3)
 local content_big = wibox.layout.fixed.vertical()
 content_big.spacing = dpi(10)
 content_big.forced_width = dpi(300)
+content_big:add(switcher_row)
 content_big:add(player_label)
 content_big:add(cover_frame)
 content_big:add(wibox.widget({
@@ -324,7 +329,10 @@ local details_head = P.heading("Details")
 content_big:add(details_head)
 content_big:add(meta_box)
 
+local render_switcher
+
 M.popup = P.new_popup(content_big, function()
+    if render_switcher then render_switcher() end
     refresh_details()
     M.poll_position()
 end, dpi(14))
@@ -463,6 +471,53 @@ local function player_score(p)
     return tier + sub
 end
 
+local function chip_label(p)
+    local low = ((p.name or "") .. " " .. (p.instance or "")):lower()
+    local raw = (p.name ~= "" and p.name or p.instance):gsub("^%l", string.upper)
+    if low:find("sonora", 1, true) then return "󰎆 Sonora"
+    elseif low:find("spotify", 1, true) then return "󰓇 Spotify"
+    elseif low:find("zen", 1, true) or low:find("firefox", 1, true) then return "󰈹 " .. trunc(raw, 8)
+    elseif low:find("chrom", 1, true) or low:find("brave", 1, true) then return "󰊯 " .. trunc(raw, 8)
+    elseif low:find("mpv", 1, true) or low:find("vlc", 1, true) then return "󰐌 " .. trunc(raw, 8)
+    else return "󰝚 " .. trunc(raw, 8) end
+end
+
+render_switcher = function()
+    local list = {}
+    for _, p in pairs(players) do
+        if player_score(p) >= 0 then list[#list + 1] = p end
+    end
+    table.sort(list, function(a, b)
+        local sa, sb = player_score(a), player_score(b)
+        if sa ~= sb then return sa > sb end
+        return (a.instance or "") < (b.instance or "")
+    end)
+    switcher_row:reset()
+    if #list < 2 then
+        switcher_row.visible = false
+        return
+    end
+    switcher_row.visible = true
+    local auto_btn = P.button("Auto", function()
+        pinned_instance = nil
+        pick_best()
+        render_switcher()
+    end)
+    P.set_active(auto_btn, pinned_instance == nil, true)
+    switcher_row:add(auto_btn)
+    for i, p in ipairs(list) do
+        if i > 3 then break end
+        local btn = P.button(chip_label(p), function()
+            pinned_instance = p.instance
+            pick_best()
+            render_switcher()
+        end)
+        P.set_active(btn, pinned_instance == p.instance, true)
+        switcher_row:add(btn)
+    end
+    if popup_visible() then M.popup.reposition() end
+end
+
 local function clear()
     st.status, st.artist, st.title, st.album, st.art, st.player, st.instance = "", "", "", "", "", "", ""
     st.length, st.pos = 0, 0
@@ -511,11 +566,22 @@ local function apply_selected(p)
     M.poll_position()
     redraw()
     update_big()
-    if popup_visible() then refresh_details() end
+    if popup_visible() then
+        if render_switcher then render_switcher() end
+        refresh_details()
+    end
     awesome.emit_signal("media::changed")
 end
 
 pick_best = function()
+    if pinned_instance then
+        local pp = players[pinned_instance]
+        if player_score(pp) >= 0 then
+            apply_selected(pp)
+            return
+        end
+        pinned_instance = nil
+    end
     local best, best_sc = nil, -1
     for _, p in pairs(players) do
         local sc = player_score(p)

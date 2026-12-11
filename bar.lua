@@ -15,6 +15,7 @@ local popups = require("popups")
 local media = require("media")
 local notifs = require("notifs")
 local network = require("network")
+local controlcenter = require("controlcenter")
 local mainmenu = require("menu")
 
 local BAR_H = popups.BAR_H
@@ -324,7 +325,15 @@ awesome.connect_signal("systray::update", tray_update)
 
 awesome.connect_signal("popups::vol_toggle", function()
     local sc = awful.screen.focused()
-    popups.vol.popup.toggle(sc, sc.geometry.x + sc.geometry.width - dpi(180))
+    controlcenter.toggle_tab("out", sc, sc.geometry.x + sc.geometry.width - dpi(180))
+end)
+awesome.connect_signal("network::toggle", function()
+    local sc = awful.screen.focused()
+    controlcenter.toggle_tab("wifi", sc, sc.geometry.x + sc.geometry.width - dpi(100))
+end)
+awesome.connect_signal("controlcenter::bt_toggle", function()
+    local sc = awful.screen.focused()
+    controlcenter.toggle_tab("bt", sc, sc.geometry.x + sc.geometry.width - dpi(100))
 end)
 awesome.connect_signal("popups::calendar_toggle", function()
     local sc = awful.screen.focused()
@@ -564,7 +573,7 @@ return function(s)
         end
     end
     local vol_block = bind(block(pad(popups.vol.widget)), {
-        [1] = function() popups.vol.popup.toggle(s) end,
+        [1] = function() controlcenter.toggle_tab("out", s) end,
         [2] = sink({ "wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "toggle" }),
         [3] = run("pavucontrol"),
         [4] = sink({ "wpctl", "set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", "5%+" }),
@@ -580,7 +589,7 @@ return function(s)
 
     local net_block = bind(block(pad(wibox.widget({ network.widget, strategy = "min", width = dpi(26),
         widget = wibox.container.constraint }))), {
-        [1] = function() network.popup.toggle(s) end,
+        [1] = function() controlcenter.toggle_tab("wifi", s) end,
         [2] = function() network.toggle_wifi() end,
         [3] = run("nm-connection-editor"),
     })
@@ -666,11 +675,25 @@ return function(s)
     highlight_with(cpu_block, popups.cpu.popup)
     highlight_with(gpu_block, popups.gpu.popup)
     highlight_with(mem_block, popups.mem.popup)
-    highlight_with(vol_block, popups.vol.popup)
     highlight_with(notif_block, notifs.popup)
-    highlight_with(net_block, network.popup)
     highlight_with(clock_block, popups.calendar.popup)
     if tray_btn then highlight_with(tray_btn, tray_popup) end
+
+    awesome.connect_signal("controlcenter::changed", function(open, tab, scr)
+        local vb = by_outer[vol_block]
+        local nb = by_outer[net_block]
+        local on_here = open and scr == s
+        local v_on = on_here and (tab == "out" or tab == "in" or tab == "apps")
+        local n_on = on_here and (tab == "wifi" or tab == "bt")
+        if vb then
+            vb.active = v_on
+            popups.util.fade(vb.bg, v_on and PILL_ACTIVE or vb.color, nil, v_on and ON_ACTIVE or TEXT)
+        end
+        if nb then
+            nb.active = n_on
+            popups.util.fade(nb.bg, n_on and PILL_ACTIVE or nb.color, nil, n_on and ON_ACTIVE or TEXT)
+        end
+    end)
 
     s.wibar = awful.wibar({
         position = "top", screen = s, height = BAR_TOTAL,

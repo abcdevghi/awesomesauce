@@ -22,11 +22,25 @@ client.connect_signal("focus", function(c)
     focus_tick[c] = tick
 end)
 
-local function area(wa)
+local function area(wa, single)
+    if single then
+        return { x = wa.x, y = wa.y, width = wa.width, height = wa.height }
+    end
     local wg = beautiful.window_gap or 4
     local eg = beautiful.edge_gap or 5
     local inset = eg - wg / 2
     return { x = wa.x + inset, y = wa.y + inset, width = wa.width - 2 * inset, height = wa.height - 2 * inset }
+end
+
+local function sync_border(c, collapse)
+    if not c or not c.valid or c.fullscreen then return end
+    if c._base_bw == nil then
+        c._base_bw = c.border_width or beautiful.border_width or 0
+    end
+    local target = collapse and 0 or c._base_bw
+    if c.border_width ~= target then
+        c.border_width = target
+    end
 end
 
 local function resolve_screen(s)
@@ -234,12 +248,13 @@ function M.arrange(p)
         return
     end
 
-    local wa = area(p.workarea)
+    local single = (#cls == 1) and not pseudo[cls[1]]
+    local wa = area(p.workarea, single)
     local root = sync_tree(key, cls, wa)
     local geos = {}
     layout_tree(root, wa.x, wa.y, wa.width, wa.height, geos)
 
-    local half = math.floor((beautiful.window_gap or 4) / 2)
+    local half = single and 0 or math.floor((beautiful.window_gap or 4) / 2)
 
     local mono
     for _, c in ipairs(cls) do
@@ -247,6 +262,7 @@ function M.arrange(p)
     end
 
     for _, c in ipairs(cls) do
+        sync_border(c, single or (mono and c == mono))
         local bw = c.border_width or 0
         if mono and c == mono then
             p.geometries[c] = {
@@ -415,7 +431,10 @@ function M.toggle_monocle(c)
 end
 
 client.connect_signal("property::floating", function(c)
-    if c.floating and monocle[c] then monocle[c] = nil end
+    if c.floating then
+        if monocle[c] then monocle[c] = nil end
+        sync_border(c, false)
+    end
 end)
 client.connect_signal("property::fullscreen", function(c)
     if c.fullscreen and monocle[c] then monocle[c] = nil end

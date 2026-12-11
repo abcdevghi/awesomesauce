@@ -585,6 +585,7 @@ local function build_brightness(cur)
     bright_box:reset()
     bright_box:add(slider_row("󰃟", "󰃟", cur, false, push_brightness, function() end))
     reposition_visible()
+    awesome.emit_signal("brightness::changed", cur)
 end
 
 local function read_brightness(attempt)
@@ -600,10 +601,11 @@ local function read_brightness(attempt)
     end)
 end
 
-local function refresh_brightness()
+local function refresh_brightness(cb)
     -- the slider always shows: last value this session, else the saved one, else 50
     bright_cache = bright_cache or read_saved() or 50
     build_brightness(bright_cache)
+    if cb then cb(bright_cache) end
     if ddc_bus then read_brightness(1); return end
     if ddc_detecting then return end
     ddc_detecting = true
@@ -671,7 +673,7 @@ render_volume = function()
     reposition_visible()
 end
 
-refresh_volume = function()
+refresh_volume = function(cb)
     awful.spawn.easy_async_with_shell(VOL_SCRIPT, function(out)
         local sec
         local d = { sinks = {}, srcs = {}, apps = {}, defsink = "", defsrc = "" }
@@ -687,6 +689,8 @@ refresh_volume = function()
         end
         vdata = d
         render_volume()
+        if cb then cb(vdata) end
+        awesome.emit_signal("audio::changed", vdata)
     end)
 end
 
@@ -782,9 +786,19 @@ return {
     mem = { widget = mem, popup = mem_mon.popup },
     vol = { widget = vol, popup = vol_popup },
     calendar = { popup = cal_popup },
+    quick = {
+        audio_data = function() return vdata end,
+        audio_refresh = refresh_volume,
+        pactl = pactl,
+        pct_of = pct_of,
+        brightness_get = function() return bright_cache or read_saved() or 50 end,
+        brightness_set = push_brightness,
+        brightness_refresh = refresh_brightness,
+    },
     util = {
         C = C, esc = esc, font = FONT_T, icon = icon, fade = fade, mix = mix, set_active = set_active, bind = bind, rounded = rounded, button = button,
         hover_row = hover_row, heading = heading, dim = dim, throttle = throttle,
-        split_tsv = split_tsv, slider_row = slider_row, new_popup = new_popup, BAR_H = BAR_H, BAR_TOTAL = BAR_TOTAL,
+        split_tsv = split_tsv, slider_row = slider_row, device_row = device_row,
+        new_popup = new_popup, reposition_visible = reposition_visible, BAR_H = BAR_H, BAR_TOTAL = BAR_TOTAL,
     },
 }

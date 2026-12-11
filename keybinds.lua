@@ -144,8 +144,10 @@ local function toggle_floating(c)
     if not c or not c.valid then return end
     if c.floating then
         c._float_geom = c:geometry()
+        c._user_tiled = true
         c.floating = false
     else
+        c._user_tiled = false
         c.floating = true
         if c._float_geom then
             c:geometry(c._float_geom)
@@ -266,8 +268,9 @@ M.globalkeys = gears.table.join(
     key({ mod, shift }, "n", function() awesome.emit_signal("notifs::clear") end, "clear notification history", "apps"),
     key({ mod, shift }, "t", function() awesome.emit_signal("tray::toggle") end, "toggle systray", "apps"),
     key({ mod }, "F2", function() awesome.emit_signal("popups::calendar_toggle") end, "toggle calendar", "apps"),
-    key({ mod }, "F3", function() awesome.emit_signal("popups::vol_toggle") end, "toggle volume & brightness", "apps"),
-    key({ mod }, "F4", function() awesome.emit_signal("network::toggle") end, "toggle network popup", "apps"),
+    key({ mod }, "F3", function() awesome.emit_signal("popups::vol_toggle") end, "toggle quick settings (audio)", "apps"),
+    key({ mod }, "F4", function() awesome.emit_signal("network::toggle") end, "toggle quick settings (network)", "apps"),
+    key({ mod }, "F5", function() awesome.emit_signal("controlcenter::bt_toggle") end, "toggle quick settings (bluetooth)", "apps"),
 
     -- Focus (arrows + vim HJKL, crosses outputs like Hyprland movefocus)
     key({ alt }, "Left", focus_dir("left"), "focus left", "focus"),

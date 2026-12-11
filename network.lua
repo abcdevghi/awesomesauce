@@ -180,11 +180,13 @@ local function rebuild()
     if popup.popup.visible then popup.reposition() end
 end
 
-refresh = function()
+refresh = function(cb)
     awful.spawn.easy_async_with_shell(SCRIPT, function(out)
         parse(out)
         update_bar()
         rebuild()
+        if cb then cb(state) end
+        awesome.emit_signal("network::changed", state)
     end)
 end
 
@@ -193,6 +195,25 @@ M.popup = popup
 
 function M.toggle_wifi()
     act({ "nmcli", "radio", "wifi", state.radio and "off" or "on" }, 1)
+end
+
+function M.is_wifi_on()
+    return state.radio
+end
+
+function M.data()
+    return state
+end
+
+M.refresh = refresh
+
+function M.rescan()
+    act({ "nmcli", "dev", "wifi", "rescan" }, 2.5)
+end
+
+function M.connect(ssid)
+    if not ssid or ssid == "" then return end
+    awful.spawn.easy_async({ "sh", "-c", CONNECT, "sh", ssid }, function() refresh() end)
 end
 
 function M.summary()
@@ -206,11 +227,6 @@ function M.summary()
     return state.radio and "Wi-Fi: disconnected" or "Wi-Fi: disabled"
 end
 
-awesome.connect_signal("network::toggle", function()
-    local s = awful.screen.focused()
-    popup.toggle(s, s.geometry.x + s.geometry.width - dpi(100))
-end)
-
-gears.timer({ timeout = 10, autostart = true, call_now = true, callback = refresh })
+gears.timer({ timeout = 10, autostart = true, call_now = true, callback = function() refresh() end })
 
 return M
