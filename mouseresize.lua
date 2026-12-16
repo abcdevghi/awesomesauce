@@ -14,6 +14,29 @@ local M = {}
 
 local preview_box, preview_canvas
 local snap = {}
+local settle_step = 0
+local settle_timer = gears.timer({ timeout = 0.016 })
+
+local function hide_preview()
+    if settle_timer.started then settle_timer:stop() end
+    settle_step = 0
+    snap.img, snap.w, snap.h, snap.icon = nil, nil, nil, nil
+    if preview_box then
+        preview_box.visible = false
+        preview_box.opacity = 0.92
+    end
+end
+
+settle_timer:connect_signal("timeout", function()
+    settle_step = settle_step + 1
+    if settle_step <= 2 then
+        return
+    elseif settle_step == 3 then
+        if preview_box then preview_box.opacity = 0.50 end
+    else
+        hide_preview()
+    end
+end)
 
 local function capture_snapshot(c, w, h)
     local ok_s, src = pcall(gears.surface, c.content)
@@ -152,15 +175,18 @@ function M.start(c)
         return
     end
     local last_dx, last_dy = 0, 0
+    local last_geom = g0
     local pbox, pcanvas
 
     if mod then
+        hide_preview()
         pbox, pcanvas = get_preview()
         snap.img, snap.w, snap.h = capture_snapshot(c, g0.width, g0.height)
         local ok_ic, ic = pcall(gears.surface, c.icon)
         snap.icon = (not snap.img and ok_ic) and ic or nil
         if mod.reserve then mod.reserve(c, true) end
         c.hidden = true
+        pbox.opacity = 0.92
         pbox:geometry(outer_geom(g0, c))
         pcanvas:emit_signal("widget::redraw_needed")
         pbox.visible = true
@@ -169,16 +195,14 @@ function M.start(c)
     mousegrabber.run(function(m)
         if not c.valid then
             if mod and mod.reserve then mod.reserve(c, false) end
-            if pbox then pbox.visible = false end
-            snap.img, snap.w, snap.h, snap.icon = nil, nil, nil, nil
+            hide_preview()
             return false
         end
 
         if not m.buttons[3] then
             if mod then
-                if pbox then pbox.visible = false end
-                snap.img, snap.w, snap.h, snap.icon = nil, nil, nil, nil
                 if mod.reserve then mod.reserve(c, false) end
+                if last_geom then c:geometry(last_geom) end
                 c.hidden = false
                 if last_dx ~= 0 or last_dy ~= 0 then
                     mod.drag_abs(st, last_dx, last_dy)
@@ -189,6 +213,12 @@ function M.start(c)
                     client.focus = c
                     c:raise()
                 end
+                if pbox and pbox.visible then
+                    settle_step = 0
+                    if not settle_timer.started then settle_timer:start() end
+                else
+                    hide_preview()
+                end
             end
             return false
         end
@@ -198,9 +228,12 @@ function M.start(c)
 
         if mod then
             local geom = mod.preview_abs and mod.preview_abs(st, dx, dy) or calc_geom(g0, dx, dy, left, top)
-            if geom and pbox then
-                pbox:geometry(outer_geom(geom, c))
-                pcanvas:emit_signal("widget::redraw_needed")
+            if geom then
+                last_geom = geom
+                if pbox then
+                    pbox:geometry(outer_geom(geom, c))
+                    pcanvas:emit_signal("widget::redraw_needed")
+                end
             end
         else
             local geom = calc_geom(g0, dx, dy, left, top)

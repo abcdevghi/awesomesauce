@@ -20,8 +20,10 @@ local focus_tick = setmetatable({}, { __mode = "k" })   -- client -> monotonic f
 local pseudo = setmetatable({}, { __mode = "k" })       -- client -> { width, height }
 local monocle = setmetatable({}, { __mode = "k" })      -- client -> bool (Hyprland fullscreen 1)
 local dragging_tag = setmetatable({}, { __mode = "k" }) -- client -> tag/screen key while detached for drag
-local reserved = setmetatable({}, { __mode = "k" })     -- client -> bool while temporarily hidden for preview
-local landing_geom = setmetatable({}, { __mode = "k" }) -- client -> outer geometry computed while hidden
+local reserved = setmetatable({}, { __mode = "k" })       -- client -> bool while temporarily hidden for preview
+local reserved_order = setmetatable({}, { __mode = "k" }) -- tag/screen key -> ordered client list
+local landing_geom = setmetatable({}, { __mode = "k" })   -- client -> outer geometry computed while hidden
+local landing_inner = setmetatable({}, { __mode = "k" })  -- client -> inner geometry computed while hidden
 local ghost_state = {}
 
 local tick = 0
@@ -81,10 +83,35 @@ local function on_selected_tag(c, s)
 end
 
 local function tiled_clients(s, base)
+    local visible = base or awful.client.tiled(s)
+    local key = tree_key(s)
+    local vis_set = {}
+    for _, cl in ipairs(visible) do vis_set[cl] = true end
+
+    local has_res = false
+    for cl, _ in pairs(reserved) do
+        if not vis_set[cl] and cl.valid and not cl.floating and not cl.fullscreen and on_selected_tag(cl, s) then
+            has_res = true
+            break
+        end
+    end
+    if not has_res then return visible end
+
     local out, seen = {}, {}
-    for _, cl in ipairs(base or awful.client.tiled(s)) do
-        out[#out + 1] = cl
-        seen[cl] = true
+    local order = reserved_order[key] or prev_orders[key]
+    if order then
+        for _, cl in ipairs(order) do
+            if (vis_set[cl] or reserved[cl]) and cl.valid and not cl.floating and not cl.fullscreen and on_selected_tag(cl, s) then
+                out[#out + 1] = cl
+                seen[cl] = true
+            end
+        end
+    end
+    for _, cl in ipairs(visible) do
+        if not seen[cl] then
+            out[#out + 1] = cl
+            seen[cl] = true
+        end
     end
     for cl, _ in pairs(reserved) do
         if not seen[cl] and cl.valid and not cl.floating and not cl.fullscreen and on_selected_tag(cl, s) then
@@ -97,8 +124,31 @@ end
 
 function M.reserve(c, on)
     if not c then return end
-    reserved[c] = on and true or nil
-    if not on then landing_geom[c] = nil end
+    local s = c.valid and resolve_screen(c.screen) or nil
+    local key = s and tree_key(s) or nil
+    if on then
+        if key and not reserved_order[key] then
+            local cur = prev_orders[key]
+            if not cur and s then cur = awful.client.tiled(s) end
+            if cur then
+                local copy = {}
+                for i, cl in ipairs(cur) do copy[i] = cl end
+                reserved_order[key] = copy
+            end
+        end
+        reserved[c] = true
+    else
+        reserved[c] = nil
+        landing_geom[c] = nil
+        landing_inner[c] = nil
+        for rk, list in pairs(reserved_order) do
+            local keep = false
+            for _, cl in ipairs(list) do
+                if reserved[cl] and cl.valid then keep = true; break end
+            end
+            if not keep then reserved_order[rk] = nil end
+        end
+    end
 end
 
 local function collect_leaves(node, out)
@@ -386,13 +436,12 @@ function M.arrange(p)
                 height = target_g.height + 2 * bw,
             }
             landing_geom[c] = lg
+            landing_inner[c] = target_g
             if ghost_state.mode == "land" and ghost_state.client == c then
                 ghost_state.goal = lg
             end
         end
-        if not c.hidden then
-            p.geometries[c] = target_g
-        end
+        p.geometries[c] = target_g
     end
 end
 
@@ -990,22 +1039,50 @@ local function ensure_ghost()
 end
 
 local ghost_anim = gears.timer({ timeout = 1 / 60 })
+local ghost_settle = gears.timer({ timeout = 0.016 })
+local settle_step = 0
 
-local function finish_landing()
-    if ghost_anim.started then ghost_anim:stop() end
-    local lc = ghost_state.client
-    ghost_state.mode = nil
-    ghost_state.client = nil
-    ghost_state.goal = nil
+local function hide_ghost_overlay()
+    if ghost_settle.started then ghost_settle:stop() end
+    settle_step = 0
     ghost_state.img = nil
     ghost_state.sw = nil
     ghost_state.sh = nil
     ghost_state.icon = nil
-    if ghost then ghost.visible = false end
+    if ghost then
+        ghost.visible = false
+        ghost.opacity = 0.90
+    end
+end
+
+ghost_settle:connect_signal("timeout", function()
+    settle_step = settle_step + 1
+    -- Hold 2 frames (~32ms) so X11 MapWindow + picom finish drawing the real client underneath,
+    -- then fade ghost out over 3 frames so the swap never flashes.
+    if settle_step <= 2 then
+        return
+    elseif settle_step == 3 then
+        if ghost then ghost.opacity = 0.60 end
+    elseif settle_step == 4 then
+        if ghost then ghost.opacity = 0.30 end
+    else
+        hide_ghost_overlay()
+    end
+end)
+
+local function finish_landing()
+    if ghost_anim.started then ghost_anim:stop() end
+    local lc = ghost_state.client
+    local goal_g = ghost_state.goal
+    ghost_state.mode = nil
+    ghost_state.client = nil
+    ghost_state.goal = nil
+
     if lc then
-        reserved[lc] = nil
-        landing_geom[lc] = nil
+        local inner = landing_inner[lc]
+        M.reserve(lc, false)
         if lc.valid then
+            if inner then lc:geometry(inner) end
             lc.hidden = false
             client.focus = lc
             lc:raise()
@@ -1013,6 +1090,14 @@ local function finish_landing()
                 awful.layout.arrange(lc.screen)
             end
         end
+    end
+
+    if ghost and ghost.visible then
+        if goal_g then ghost:geometry(goal_g) end
+        settle_step = 0
+        if not ghost_settle.started then ghost_settle:start() end
+    else
+        hide_ghost_overlay()
     end
 end
 
@@ -1068,6 +1153,7 @@ function M.drag_move(c)
     if ghost_state.mode == "land" or ghost_state.client then
         finish_landing()
     end
+    hide_ghost_overlay()
     ensure_ghost()
 
     local start_m = mouse.coords()
@@ -1096,9 +1182,11 @@ function M.drag_move(c)
     local orig_key = tree_key(orig_s)
     local orig_tag = c.first_tag or (orig_s and orig_s.selected_tag)
 
-    -- Unmap real client while keeping its BSP slot reserved so picom leaves zero blur overlay
+    -- Unmap real client while keeping its BSP slot and order reserved so picom leaves zero blur overlay
     dragging_tag[c] = orig_key
-    reserved[c] = true
+    M.reserve(c, true)
+    landing_geom[c] = start_outer
+    landing_inner[c] = orig_geom
     c.hidden = true
 
     ghost_state.cur = {
@@ -1115,6 +1203,7 @@ function M.drag_move(c)
     ghost_state.my = start_m.y
     ghost_state.mode = "shrink"
 
+    ghost.opacity = 0.90
     ghost:geometry(ghost_state.cur)
     ghost_canvas:emit_signal("widget::redraw_needed")
     ghost.visible = true
@@ -1126,14 +1215,11 @@ function M.drag_move(c)
     mousegrabber.run(function(m)
         if not c.valid then
             dragging_tag[c] = nil
-            reserved[c] = nil
-            landing_geom[c] = nil
+            M.reserve(c, false)
             ghost_state.mode = nil
             ghost_state.client = nil
             if ghost_anim.started then ghost_anim:stop() end
-            ghost.visible = false
-            ghost_state.img = nil
-            ghost_state.icon = nil
+            hide_ghost_overlay()
             if anim.started then anim:stop() end
             preview.visible = false
             return false
