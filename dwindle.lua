@@ -942,7 +942,7 @@ local function ensure_preview()
 
     preview = wibox({
         ontop = true,
-        type = "dnd",
+        type = "combo",
         visible = false,
         input_passthrough = true,
         bg = "#00000000",
@@ -963,11 +963,6 @@ local function ensure_ghost()
         local rad = math.min(radius, w / 2, h / 2)
         cr:save()
 
-        local br, bg, bb = gears.color.parse_color(beautiful.bg_normal or "#1e1e2e")
-        gears.shape.rounded_rect(cr, w, h, rad)
-        cr:set_source_rgba(br or 0.12, bg or 0.12, bb or 0.18, 1.0)
-        cr:fill()
-
         if ghost_state.img and ghost_state.sw > 0 and ghost_state.sh > 0 then
             cr:save()
             gears.shape.rounded_rect(cr, w, h, rad)
@@ -978,21 +973,27 @@ local function ensure_ghost()
             if pat and pat.set_filter then pat:set_filter(cairo.Filter.BILINEAR) end
             cr:paint()
             cr:restore()
-        elseif ghost_state.icon then
-            local iw, ih = 32, 32
-            if gears.surface.get_size then
-                local ok_sz, w2, h2 = pcall(gears.surface.get_size, ghost_state.icon)
-                if ok_sz and w2 and h2 and w2 > 0 and h2 > 0 then
-                    iw, ih = w2, h2
+        else
+            local br, bg, bb = gears.color.parse_color(beautiful.bg_normal or "#1e1e2e")
+            gears.shape.rounded_rect(cr, w, h, rad)
+            cr:set_source_rgba(br or 0.12, bg or 0.12, bb or 0.18, 0.90)
+            cr:fill()
+            if ghost_state.icon then
+                local iw, ih = 32, 32
+                if gears.surface.get_size then
+                    local ok_sz, w2, h2 = pcall(gears.surface.get_size, ghost_state.icon)
+                    if ok_sz and w2 and h2 and w2 > 0 and h2 > 0 then
+                        iw, ih = w2, h2
+                    end
                 end
+                local sz = math.min(48, math.floor(math.min(w, h) * 0.45))
+                cr:save()
+                cr:translate(math.floor((w - sz) / 2), math.floor((h - sz) / 2))
+                cr:scale(sz / iw, sz / ih)
+                cr:set_source_surface(ghost_state.icon, 0, 0)
+                cr:paint()
+                cr:restore()
             end
-            local sz = math.min(48, math.floor(math.min(w, h) * 0.45))
-            cr:save()
-            cr:translate(math.floor((w - sz) / 2), math.floor((h - sz) / 2))
-            cr:scale(sz / iw, sz / ih)
-            cr:set_source_surface(ghost_state.icon, 0, 0)
-            cr:paint()
-            cr:restore()
         end
 
         local col = beautiful.border_focus or beautiful.bg_focus or "#89b4fa"
@@ -1060,9 +1061,15 @@ end
 
 ghost_settle:connect_signal("timeout", function()
     settle_step = settle_step + 1
-    -- Hold at full opacity 1 for 3 frames (~48ms) while X11 MapWindow + picom draw the real
-    -- client underneath, then swap cleanly to the real window.
-    if settle_step >= 3 then
+    -- Hold 2 frames (~32ms) at opacity 1 while X11 + picom paint the real window underneath,
+    -- then cross-fade across 2 frames so blurred/translucent windows never pop sharply.
+    if settle_step <= 2 then
+        return
+    elseif settle_step == 3 then
+        if ghost then ghost.opacity = 0.68 end
+    elseif settle_step == 4 then
+        if ghost then ghost.opacity = 0.34 end
+    else
         hide_ghost_overlay()
     end
 end)

@@ -29,7 +29,13 @@ end
 
 settle_timer:connect_signal("timeout", function()
     settle_step = settle_step + 1
-    if settle_step >= 3 then
+    if settle_step <= 2 then
+        return
+    elseif settle_step == 3 then
+        if preview_box then preview_box.opacity = 0.68 end
+    elseif settle_step == 4 then
+        if preview_box then preview_box.opacity = 0.34 end
+    else
         hide_preview()
     end
 end)
@@ -63,11 +69,6 @@ local function get_preview()
         local rad = math.min(radius, w / 2, h / 2)
         cr:save()
 
-        local br, bg, bb = gears.color.parse_color(beautiful.bg_normal or "#1e1e2e")
-        gears.shape.rounded_rect(cr, w, h, rad)
-        cr:set_source_rgba(br or 0.12, bg or 0.12, bb or 0.18, 1.0)
-        cr:fill()
-
         if snap.img and snap.w > 0 and snap.h > 0 then
             cr:save()
             gears.shape.rounded_rect(cr, w, h, rad)
@@ -78,21 +79,27 @@ local function get_preview()
             if pat and pat.set_filter then pat:set_filter(cairo.Filter.BILINEAR) end
             cr:paint()
             cr:restore()
-        elseif snap.icon then
-            local iw, ih = 32, 32
-            if gears.surface.get_size then
-                local ok_sz, w2, h2 = pcall(gears.surface.get_size, snap.icon)
-                if ok_sz and w2 and h2 and w2 > 0 and h2 > 0 then
-                    iw, ih = w2, h2
+        else
+            local br, bg, bb = gears.color.parse_color(beautiful.bg_normal or "#1e1e2e")
+            gears.shape.rounded_rect(cr, w, h, rad)
+            cr:set_source_rgba(br or 0.12, bg or 0.12, bb or 0.18, 0.90)
+            cr:fill()
+            if snap.icon then
+                local iw, ih = 32, 32
+                if gears.surface.get_size then
+                    local ok_sz, w2, h2 = pcall(gears.surface.get_size, snap.icon)
+                    if ok_sz and w2 and h2 and w2 > 0 and h2 > 0 then
+                        iw, ih = w2, h2
+                    end
                 end
+                local sz = math.min(48, math.floor(math.min(w, h) * 0.45))
+                cr:save()
+                cr:translate(math.floor((w - sz) / 2), math.floor((h - sz) / 2))
+                cr:scale(sz / iw, sz / ih)
+                cr:set_source_surface(snap.icon, 0, 0)
+                cr:paint()
+                cr:restore()
             end
-            local sz = math.min(48, math.floor(math.min(w, h) * 0.45))
-            cr:save()
-            cr:translate(math.floor((w - sz) / 2), math.floor((h - sz) / 2))
-            cr:scale(sz / iw, sz / ih)
-            cr:set_source_surface(snap.icon, 0, 0)
-            cr:paint()
-            cr:restore()
         end
 
         local col = beautiful.border_focus or beautiful.bg_focus or beautiful.popup_accent or "#74c7ec"
