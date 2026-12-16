@@ -913,7 +913,47 @@ anim:connect_signal("timeout", function()
     if done then anim:stop() end
 end)
 
+local function ensure_preview()
+    if preview then return preview end
+    local radius = tonumber(beautiful.window_radius or beautiful.border_radius) or 10
+    preview_canvas = wibox.widget.base.make_widget()
+    function preview_canvas:fit(_, w, h) return w, h end
+    function preview_canvas:draw(_, cr, w, h)
+        if w <= 0 or h <= 0 then return end
+        local col = beautiful.bg_focus or beautiful.border_focus or "#89b4fa"
+        local r, g, b = gears.color.parse_color(col)
+        r, g, b = r or 0.54, g or 0.71, b or 0.98
+        local rad = math.min(radius, w / 2, h / 2)
+
+        cr:save()
+        gears.shape.rounded_rect(cr, w, h, rad)
+        cr:set_source_rgba(r, g, b, 0.25)
+        cr:fill()
+
+        if w > 4 and h > 4 then
+            cr:translate(1, 1)
+            gears.shape.rounded_rect(cr, w - 2, h - 2, math.max(0, rad - 1))
+            cr:set_source_rgba(r, g, b, 0.70)
+            cr:set_line_width(2)
+            cr:stroke()
+        end
+        cr:restore()
+    end
+
+    preview = wibox({
+        ontop = true,
+        type = "dnd",
+        visible = false,
+        input_passthrough = true,
+        bg = "#00000000",
+        border_width = 0,
+        widget = preview_canvas,
+    })
+    return preview
+end
+
 local function ensure_ghost()
+    ensure_preview() -- created first so small translucent ghost always stacks above preview
     if ghost then return ghost end
     local radius = tonumber(beautiful.window_radius or beautiful.border_radius) or 10
     ghost_canvas = wibox.widget.base.make_widget()
@@ -980,46 +1020,6 @@ local function ensure_ghost()
     return ghost
 end
 
-local function ensure_preview()
-    ensure_ghost() -- created first so preview always stacks above full-size opaque snapshot
-    if preview then return preview end
-    local radius = tonumber(beautiful.window_radius or beautiful.border_radius) or 10
-    preview_canvas = wibox.widget.base.make_widget()
-    function preview_canvas:fit(_, w, h) return w, h end
-    function preview_canvas:draw(_, cr, w, h)
-        if w <= 0 or h <= 0 then return end
-        local col = beautiful.bg_focus or beautiful.border_focus or "#89b4fa"
-        local r, g, b = gears.color.parse_color(col)
-        r, g, b = r or 0.54, g or 0.71, b or 0.98
-        local rad = math.min(radius, w / 2, h / 2)
-
-        cr:save()
-        gears.shape.rounded_rect(cr, w, h, rad)
-        cr:set_source_rgba(r, g, b, 0.25)
-        cr:fill()
-
-        if w > 4 and h > 4 then
-            cr:translate(1, 1)
-            gears.shape.rounded_rect(cr, w - 2, h - 2, math.max(0, rad - 1))
-            cr:set_source_rgba(r, g, b, 0.70)
-            cr:set_line_width(2)
-            cr:stroke()
-        end
-        cr:restore()
-    end
-
-    preview = wibox({
-        ontop = true,
-        type = "dnd",
-        visible = false,
-        input_passthrough = true,
-        bg = "#00000000",
-        border_width = 0,
-        widget = preview_canvas,
-    })
-    return preview
-end
-
 local function make_ghost_surface(c, ow, oh)
     local ok_s, src = pcall(gears.surface, c.content)
     if not ok_s or not src then return nil, nil, nil end
@@ -1039,6 +1039,7 @@ local function make_ghost_surface(c, ow, oh)
     return img, sw, sh
 end
 
+local GHOST_LOW_OPACITY = 0.72
 local ghost_anim = gears.timer({ timeout = 1 / 60 })
 local ghost_settle = gears.timer({ timeout = 0.016 })
 local settle_step = 0
@@ -1050,6 +1051,7 @@ local function hide_ghost_overlay()
     ghost_state.sw = nil
     ghost_state.sh = nil
     ghost_state.icon = nil
+    ghost_state.op = nil
     if ghost then
         ghost.visible = false
         ghost.opacity = 1
@@ -1058,15 +1060,9 @@ end
 
 ghost_settle:connect_signal("timeout", function()
     settle_step = settle_step + 1
-    -- Hold 2 frames (~32ms) so X11 MapWindow + picom finish drawing the real client underneath,
-    -- then fade ghost out over 3 frames so the swap never flashes.
-    if settle_step <= 2 then
-        return
-    elseif settle_step == 3 then
-        if ghost then ghost.opacity = 0.65 end
-    elseif settle_step == 4 then
-        if ghost then ghost.opacity = 0.30 end
-    else
+    -- Hold at full opacity 1 for 3 frames (~48ms) while X11 MapWindow + picom draw the real
+    -- client underneath, then swap cleanly to the real window.
+    if settle_step >= 3 then
         hide_ghost_overlay()
     end
 end)
@@ -1097,6 +1093,7 @@ local function finish_landing()
     end
 
     if ghost and ghost.visible then
+        ghost.opacity = 1
         if goal_g then ghost:geometry(goal_g) end
         settle_step = 0
         if not ghost_settle.started then ghost_settle:start() end
@@ -1111,7 +1108,23 @@ ghost_anim:connect_signal("timeout", function()
         finish_landing()
         return
     end
-    if ghost_state.mode == "land" then
+    if ghost_state.mode == "shrink" then
+        local dw = ghost_state.gw - cur.width
+        local dh = ghost_state.gh - cur.height
+        local dop = GHOST_LOW_OPACITY - (ghost_state.op or GHOST_LOW_OPACITY)
+        local done = (math.abs(dw) < 2 and math.abs(dh) < 2 and math.abs(dop) < 0.02)
+        cur.width = done and ghost_state.gw or math.floor(cur.width + dw * 0.35 + 0.5)
+        cur.height = done and ghost_state.gh or math.floor(cur.height + dh * 0.35 + 0.5)
+        cur.x = math.floor(ghost_state.mx - ghost_state.grab_rx * cur.width + 0.5)
+        cur.y = math.floor(ghost_state.my - ghost_state.grab_ry * cur.height + 0.5)
+        ghost_state.op = done and GHOST_LOW_OPACITY or (ghost_state.op + dop * 0.35)
+        ghost.opacity = ghost_state.op
+        ghost:geometry(cur)
+        if done then
+            ghost_anim:stop()
+            ghost_state.mode = nil
+        end
+    elseif ghost_state.mode == "land" then
         local lc = ghost_state.client
         local goal_g = ghost_state.goal
         if not lc or not lc.valid or not goal_g then
@@ -1128,6 +1141,14 @@ ghost_anim:connect_signal("timeout", function()
                 done = false
             end
         end
+        local dop = 1.0 - (ghost_state.op or GHOST_LOW_OPACITY)
+        if math.abs(dop) < 0.02 then
+            ghost_state.op = 1.0
+        else
+            ghost_state.op = (ghost_state.op or GHOST_LOW_OPACITY) + dop * 0.42
+            done = false
+        end
+        ghost.opacity = ghost_state.op
         ghost:geometry(cur)
         if done then finish_landing() end
     else
@@ -1145,7 +1166,7 @@ function M.drag_move(c)
         finish_landing()
     end
     hide_ghost_overlay()
-    ensure_preview()
+    ensure_ghost()
 
     local start_m = mouse.coords()
     local orig_geom = c:geometry()
@@ -1160,6 +1181,10 @@ function M.drag_move(c)
     local oh = start_outer.height
     local grab_rx = math.max(0, math.min(1, (start_m.x - start_outer.x) / ow))
     local grab_ry = math.max(0, math.min(1, (start_m.y - start_outer.y) / oh))
+    local sc = math.min(0.48, 460 / ow, 340 / oh)
+    sc = math.max(sc, math.min(1, 180 / math.max(ow, oh)))
+    local gw = math.max(80, math.floor(ow * sc + 0.5))
+    local gh = math.max(60, math.floor(oh * sc + 0.5))
 
     ghost_state.img, ghost_state.sw, ghost_state.sh = make_ghost_surface(c, orig_geom.width, orig_geom.height)
     local ok_ic, ic = pcall(gears.surface, c.icon)
@@ -1183,16 +1208,20 @@ function M.drag_move(c)
         width = ow,
         height = oh,
     }
+    ghost_state.gw = gw
+    ghost_state.gh = gh
+    ghost_state.op = 1.0
     ghost_state.grab_rx = grab_rx
     ghost_state.grab_ry = grab_ry
     ghost_state.mx = start_m.x
     ghost_state.my = start_m.y
-    ghost_state.mode = nil
+    ghost_state.mode = "shrink"
 
-    ghost.opacity = 1
+    ghost.opacity = 1.0
     ghost:geometry(ghost_state.cur)
     ghost_canvas:emit_signal("widget::redraw_needed")
     ghost.visible = true
+    if not ghost_anim.started then ghost_anim:start() end
 
     local target, side, drop_s
     local prev_b4, prev_b5 = false, false

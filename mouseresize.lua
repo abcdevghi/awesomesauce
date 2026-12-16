@@ -29,11 +29,7 @@ end
 
 settle_timer:connect_signal("timeout", function()
     settle_step = settle_step + 1
-    if settle_step <= 2 then
-        return
-    elseif settle_step == 3 then
-        if preview_box then preview_box.opacity = 0.55 end
-    else
+    if settle_step >= 3 then
         hide_preview()
     end
 end)
@@ -187,7 +183,7 @@ function M.start(c)
         awesome._snapshot_client = c
         if mod.reserve then mod.reserve(c, true) end
         c.hidden = true
-        pbox.opacity = 1
+        pbox.opacity = 0.85
         pbox:geometry(outer_geom(g0, c))
         pcanvas:emit_signal("widget::redraw_needed")
         pbox.visible = true
@@ -217,6 +213,7 @@ function M.start(c)
                     c:raise()
                 end
                 if pbox and pbox.visible then
+                    pbox.opacity = 1
                     settle_step = 0
                     if not settle_timer.started then settle_timer:start() end
                 else
