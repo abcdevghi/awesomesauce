@@ -390,8 +390,8 @@ function M.begin(c, px, py)
     local mx, my = g.x + g.w / 2, g.y + g.h / 2
     local want_left = px and (px < mx) or false
     local want_top = py and (py < my) or false
-    local hn = px and (want_left and (left_n or right_n) or (right_n or left_n)) or (right_n or left_n)
-    local vn = py and (want_top and (top_n or bottom_n) or (bottom_n or top_n)) or (bottom_n or top_n)
+    local hn = px and (want_left and left_n or right_n) or (right_n or left_n)
+    local vn = py and (want_top and top_n or bottom_n) or (bottom_n or top_n)
     if not hn and not vn and not ps then return nil end
 
     return {
@@ -399,6 +399,8 @@ function M.begin(c, px, py)
         client = c,
         hn = hn,
         vn = vn,
+        has_h = (hn ~= nil) or (ps ~= nil),
+        has_v = (vn ~= nil) or (ps ~= nil),
         h_sign = (hn and hn == left_n) and -1 or 1,
         v_sign = (vn and vn == top_n) and -1 or 1,
         left = want_left,
@@ -815,7 +817,7 @@ function M.drag_move(c)
     local radius = tonumber(beautiful.window_radius or beautiful.border_radius) or 10
     preview = preview or wibox({
         ontop = false,
-        above = true,
+        type = "dnd",
         visible = false,
         opacity = 0.25,
         bg = beautiful.bg_focus or beautiful.border_focus or "#89b4fa",
@@ -823,6 +825,8 @@ function M.drag_move(c)
         border_color = beautiful.bg_focus or beautiful.border_focus or "#89b4fa",
         shape = function(cr, w, h) gears.shape.rounded_rect(cr, w, h, radius) end,
     })
+    preview.ontop = false
+    preview.type = "dnd"
 
     local start_m = mouse.coords()
     local orig_geom = c:geometry()
@@ -948,6 +952,7 @@ function M.drag_move(c)
 
                     preview:geometry(start)
                     preview.visible = true
+                    c.ontop = true
                     c:raise()
                 end
 

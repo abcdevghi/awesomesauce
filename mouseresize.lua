@@ -75,7 +75,18 @@ function M.start(c)
     local st = mod and mod.begin(c, start.x, start.y)
     if mod and not st then return end
 
-    local cursor = (top and "top_" or "bottom_") .. (left and "left_corner" or "right_corner")
+    local use_h = (not mod) or (st.has_h ~= false)
+    local use_v = (not mod) or (st.has_v ~= false)
+    local cursor
+    if use_h and use_v then
+        cursor = (top and "top_" or "bottom_") .. (left and "left_corner" or "right_corner")
+    elseif use_h then
+        cursor = left and "left_side" or "right_side"
+    elseif use_v then
+        cursor = top and "top_side" or "bottom_side"
+    else
+        return
+    end
     local last_dx, last_dy = 0, 0
     local pbox, pbg
 

@@ -188,36 +188,68 @@ function M.begin(c, px, py)
     if not c or not c.valid then return nil end
     local s = resolve_screen(c.screen)
     local st = get_state(s)
-    local wa = area(s.workarea)
     local cls = s.tiled_clients or awful.client.tiled(s)
     if #cls == 0 then return nil end
+    local single = (#cls == 1) and not pseudo[c]
+    local wa = area(s.workarea, single)
 
     local cols = compute_columns(cls, wa, st)
     local geos = {}
-    local my_col, my_idx
-    for _, col in ipairs(cols) do
+    local my_col, my_col_idx, my_idx
+    for ci, col in ipairs(cols) do
         layout_column(col, wa.y, wa.height, st, geos)
         for i, cl in ipairs(col.clients) do
             if cl == c then
                 my_col = col
+                my_col_idx = ci
                 my_idx = i
             end
         end
     end
     if not my_col then return nil end
 
+    local ps = pseudo[c]
     local g = geos[c]
-    local my = g.y + g.h / 2
+    local mx, my = g.x + g.w / 2, g.y + g.h / 2
+    local want_left = px and (px < mx) or false
+    local want_top = py and (py < my) or false
+
+    local has_h, h_scale = false, 1
+    if #cols > 1 then
+        if px then
+            if want_left then
+                if my_col_idx == 2 then
+                    has_h = true
+                elseif my_col_idx > 2 then
+                    has_h = true
+                    h_scale = #cols - 1
+                end
+            else
+                if my_col_idx == 1 then
+                    has_h = true
+                end
+            end
+        else
+            has_h = true
+        end
+    end
+
     local pair_idx
     if #my_col.clients > 1 then
-        if py and py < my and my_idx > 1 then
-            pair_idx = my_idx - 1
+        if py then
+            if want_top then
+                pair_idx = (my_idx > 1) and (my_idx - 1) or nil
+            else
+                pair_idx = (my_idx < #my_col.clients) and (my_idx + 1) or nil
+            end
         elseif my_idx < #my_col.clients then
             pair_idx = my_idx + 1
         else
             pair_idx = my_idx - 1
         end
     end
+
+    if not has_h and not pair_idx and not ps then return nil end
 
     local h0 = {}
     local total_wt = 0
@@ -229,7 +261,15 @@ function M.begin(c, px, py)
     return {
         s = s,
         st = st,
-        has_h = (#cols > 1),
+        client = c,
+        single = single,
+        has_h = has_h or (ps ~= nil),
+        has_v = (pair_idx ~= nil) or (ps ~= nil),
+        mw_active = has_h,
+        h_scale = h_scale,
+        left = want_left,
+        top = want_top,
+        pseudo0 = ps and { width = ps.width, height = ps.height } or nil,
         wa_w = wa.width,
         mw0 = st.mwfact,
         col_cls = my_col.clients,
@@ -242,8 +282,16 @@ function M.begin(c, px, py)
 end
 
 function M.drag_abs(drag, total_dx, total_dy)
-    if drag.has_h and drag.wa_w > 0 then
-        drag.st.mwfact = clamp(drag.mw0 + total_dx / drag.wa_w, 0.15, 0.85)
+    if drag.pseudo0 and pseudo[drag.client] then
+        local dw = (drag.left and -total_dx or total_dx) * 2
+        local dh = (drag.top and -total_dy or total_dy) * 2
+        pseudo[drag.client].width = math.max(120, drag.pseudo0.width + dw)
+        pseudo[drag.client].height = math.max(120, drag.pseudo0.height + dh)
+        awful.layout.arrange(drag.s)
+        return
+    end
+    if drag.mw_active and drag.wa_w > 0 then
+        drag.st.mwfact = clamp(drag.mw0 + (total_dx * (drag.h_scale or 1)) / drag.wa_w, 0.15, 0.85)
     end
     if drag.pair_idx and drag.col_h > 0 then
         local idx, pidx = drag.idx, drag.pair_idx
@@ -258,7 +306,84 @@ function M.drag_abs(drag, total_dx, total_dy)
     awful.layout.arrange(drag.s)
 end
 
+function M.preview_abs(drag, total_dx, total_dy)
+    local c = drag and drag.client
+    if not c or not c.valid then return nil end
+    local st = drag.st
+    local cls = drag.s.tiled_clients or awful.client.tiled(drag.s)
+    if #cls == 0 then return nil end
+    local single = (#cls == 1) and not pseudo[c]
+    local wa = area(drag.s.workarea, single)
+
+    local prev_mw = st.mwfact
+    local idx, pidx = drag.idx, drag.pair_idx
+    local prev_wc = idx and st.wfact[drag.col_cls[idx]]
+    local prev_wp = pidx and st.wfact[drag.col_cls[pidx]]
+
+    if not drag.pseudo0 then
+        if drag.mw_active and drag.wa_w > 0 then
+            st.mwfact = clamp(drag.mw0 + (total_dx * (drag.h_scale or 1)) / drag.wa_w, 0.15, 0.85)
+        end
+        if pidx and drag.col_h > 0 then
+            local sum_h = drag.h0[idx] + drag.h0[pidx]
+            local min_h = math.min(80, math.floor(sum_h * 0.25))
+            local delta = (idx < pidx) and total_dy or -total_dy
+            local nh_c = clamp(drag.h0[idx] + delta, min_h, sum_h - min_h)
+            local nh_p = sum_h - nh_c
+            st.wfact[drag.col_cls[idx]] = drag.total_wt * (nh_c / drag.col_h)
+            st.wfact[drag.col_cls[pidx]] = drag.total_wt * (nh_p / drag.col_h)
+        end
+    end
+
+    local geos = {}
+    local cols = compute_columns(cls, wa, st)
+    for _, col in ipairs(cols) do
+        layout_column(col, wa.y, wa.height, st, geos)
+    end
+
+    if not drag.pseudo0 then
+        st.mwfact = prev_mw
+        if idx then st.wfact[drag.col_cls[idx]] = prev_wc end
+        if pidx then st.wfact[drag.col_cls[pidx]] = prev_wp end
+    end
+
+    local g = geos[c]
+    if not g then return nil end
+
+    local half = single and 0 or math.floor((beautiful.window_gap or 4) / 2)
+    local bw = c.border_width or 0
+    local max_w = math.max(1, g.w - 2 * half - 2 * bw)
+    local max_h = math.max(1, g.h - 2 * half - 2 * bw)
+
+    local ps = pseudo[c]
+    if ps and drag.pseudo0 then
+        local dw = (drag.left and -total_dx or total_dx) * 2
+        local dh = (drag.top and -total_dy or total_dy) * 2
+        local pw = math.max(120, math.min(drag.pseudo0.width + dw, max_w))
+        local ph = math.max(120, math.min(drag.pseudo0.height + dh, max_h))
+        return {
+            x = g.x + half + math.floor((max_w - pw) / 2),
+            y = g.y + half + math.floor((max_h - ph) / 2),
+            width = pw,
+            height = ph,
+        }
+    end
+
+    return {
+        x = g.x + half,
+        y = g.y + half,
+        width = max_w,
+        height = max_h,
+    }
+end
+
 function M.adjust(c, dx, dy)
+    if pseudo[c] then
+        pseudo[c].width = math.max(120, (pseudo[c].width or 120) + dx)
+        pseudo[c].height = math.max(120, (pseudo[c].height or 120) + dy)
+        awful.layout.arrange(c.screen)
+        return true
+    end
     local drag = M.begin(c)
     if not drag then return false end
     -- Keyboard vertical resize always grows/shrinks `c` itself
