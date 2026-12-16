@@ -10,6 +10,7 @@ local awful = require("awful")
 local gears = require("gears")
 local beautiful = require("beautiful")
 local wibox = require("wibox")
+local cairo = require("lgi").cairo
 
 local M = { name = "dwindle" }
 
@@ -790,7 +791,8 @@ local function drop_spot(c, x, y)
     return nil, nil, nil, s
 end
 
-local preview, goal
+local preview, preview_canvas, goal
+local preview_geom, drag_outer
 local SPEED = 0.7 -- share of the remaining distance per frame (0-1, higher is faster)
 local anim = require("gears").timer({ timeout = 1 / 60 })
 anim:connect_signal("timeout", function()
@@ -804,9 +806,77 @@ anim:connect_signal("timeout", function()
             done = false
         end
     end
+    preview_geom = step
     preview:geometry(step)
+    if preview_canvas then preview_canvas:emit_signal("widget::redraw_needed") end
     if done then anim:stop() end
 end)
+
+local function ensure_preview()
+    if preview then return preview end
+    local radius = tonumber(beautiful.window_radius or beautiful.border_radius) or 10
+    preview_canvas = wibox.widget.base.make_widget()
+    function preview_canvas:fit(_, w, h) return w, h end
+    function preview_canvas:draw(_, cr, w, h)
+        if w <= 0 or h <= 0 then return end
+        local col = beautiful.bg_focus or beautiful.border_focus or "#89b4fa"
+        local r, g, b = gears.color.parse_color(col)
+        r, g, b = r or 0.54, g or 0.71, b or 0.98
+        local rad = math.min(radius, w / 2, h / 2)
+
+        cr:save()
+        gears.shape.rounded_rect(cr, w, h, rad)
+        cr:set_source_rgba(r, g, b, 0.25)
+        cr:fill()
+
+        if w > 4 and h > 4 then
+            cr:save()
+            cr:translate(1, 1)
+            gears.shape.rounded_rect(cr, w - 2, h - 2, math.max(0, rad - 1))
+            cr:set_source_rgba(r, g, b, 0.65)
+            cr:set_line_width(2)
+            cr:stroke()
+            cr:restore()
+        end
+
+        local pg = preview_geom or preview:geometry()
+        if drag_outer and pg then
+            local lx = drag_outer.x - pg.x
+            local ly = drag_outer.y - pg.y
+            local dw, dh = drag_outer.width, drag_outer.height
+            if lx < w and ly < h and lx + dw > 0 and ly + dh > 0 then
+                cr:save()
+                cr:translate(lx, ly)
+                gears.shape.rounded_rect(cr, dw, dh, math.min(radius, dw / 2, dh / 2))
+                cr:set_operator(cairo.Operator.CLEAR)
+                cr:fill()
+                cr:restore()
+            end
+        end
+        cr:restore()
+    end
+
+    preview = wibox({
+        ontop = true,
+        type = "dnd",
+        visible = false,
+        input_passthrough = true,
+        bg = "#00000000",
+        border_width = 0,
+        widget = preview_canvas,
+    })
+    return preview
+end
+
+local function client_outer(c, geom)
+    local bw = c.border_width or 0
+    return {
+        x = geom.x - bw,
+        y = geom.y - bw,
+        width = geom.width + 2 * bw,
+        height = geom.height + 2 * bw,
+    }
+end
 
 function M.drag_move(c)
     if mousegrabber.isrunning() then return end
@@ -814,19 +884,7 @@ function M.drag_move(c)
         if not c.fullscreen then awful.mouse.client.move(c) end
         return
     end
-    local radius = tonumber(beautiful.window_radius or beautiful.border_radius) or 10
-    preview = preview or wibox({
-        ontop = false,
-        type = "dnd",
-        visible = false,
-        opacity = 0.25,
-        bg = beautiful.bg_focus or beautiful.border_focus or "#89b4fa",
-        border_width = 2,
-        border_color = beautiful.bg_focus or beautiful.border_focus or "#89b4fa",
-        shape = function(cr, w, h) gears.shape.rounded_rect(cr, w, h, radius) end,
-    })
-    preview.ontop = false
-    preview.type = "dnd"
+    ensure_preview()
 
     local start_m = mouse.coords()
     local orig_geom = c:geometry()
@@ -847,12 +905,15 @@ function M.drag_move(c)
     c.border_color = beautiful.bg_focus or beautiful.border_focus or orig_bc
     c:geometry(orig_geom)
     c:raise()
+    drag_outer = client_outer(c, orig_geom)
 
     local target, side, drop_s
     local prev_b4, prev_b5 = false, false
 
     local function cleanup_drag()
         dragging_tag[c] = nil
+        drag_outer = nil
+        preview_geom = nil
         if c.valid then
             c.ontop = orig_ontop
             c.opacity = orig_opacity or 1
@@ -863,6 +924,8 @@ function M.drag_move(c)
     mousegrabber.run(function(m)
         if not c.valid then
             dragging_tag[c] = nil
+            drag_outer = nil
+            preview_geom = nil
             if anim.started then anim:stop() end
             preview.visible = false
             return false
@@ -889,12 +952,14 @@ function M.drag_move(c)
         local g
         target, side, g, drop_s = drop_spot(c, m.x, m.y)
         if m.buttons[1] then
-            c:geometry({
+            local ng = {
                 x = m.x - grab_dx,
                 y = m.y - grab_dy,
                 width = orig_geom.width,
                 height = orig_geom.height,
-            })
+            }
+            c:geometry(ng)
+            drag_outer = client_outer(c, ng)
 
             if target or (drop_s and drop_s ~= c.screen) then
                 local r
@@ -950,12 +1015,14 @@ function M.drag_move(c)
                         start = { x = r.x, y = r.y + r.height - t, width = r.width, height = t }
                     end
 
+                    preview_geom = start
                     preview:geometry(start)
                     preview.visible = true
                     c.ontop = true
                     c:raise()
                 end
 
+                if preview_canvas then preview_canvas:emit_signal("widget::redraw_needed") end
                 if not anim.started then anim:start() end
             else
                 if anim.started then anim:stop() end
