@@ -5,36 +5,100 @@ local awful = require("awful")
 local wibox = require("wibox")
 local gears = require("gears")
 local beautiful = require("beautiful")
+local cairo = require("lgi").cairo
 local dwindle = require("dwindle")
 local master = require("master")
 
 local MIN = 120
-local PREVIEW_BW = 4
 local M = {}
 
-local preview_box, preview_bg
+local preview_box, preview_canvas
+local snap = {}
+
+local function capture_snapshot(c, w, h)
+    local ok_s, src = pcall(gears.surface, c.content)
+    if not ok_s or not src then return nil, nil, nil end
+    local sw, sh = w, h
+    if gears.surface.get_size then
+        local ok_sz, w2, h2 = pcall(gears.surface.get_size, src)
+        if ok_sz and w2 and h2 and w2 > 0 and h2 > 0 then
+            sw, sh = w2, h2
+        end
+    end
+    if sw <= 0 or sh <= 0 then return nil, nil, nil end
+    local img = cairo.ImageSurface(cairo.Format.ARGB32, sw, sh)
+    local cr = cairo.Context(img)
+    cr:set_source_surface(src, 0, 0)
+    local ok_p = pcall(function() cr:paint() end)
+    if not ok_p then return nil, nil, nil end
+    return img, sw, sh
+end
 
 local function get_preview()
-    if preview_box then return preview_box, preview_bg end
+    if preview_box then return preview_box, preview_canvas end
     local radius = tonumber(beautiful.window_radius or beautiful.border_radius) or 10
-    preview_bg = wibox.widget({
-        bg = "#00000000",
-        shape = function(cr, w, h)
-            gears.shape.rounded_rect(cr, w, h, radius)
-        end,
-        shape_border_width = PREVIEW_BW,
-        shape_border_color = beautiful.border_focus or "#74c7ec",
-        widget = wibox.container.background,
-    })
+    preview_canvas = wibox.widget.base.make_widget()
+    function preview_canvas:fit(_, w, h) return w, h end
+    function preview_canvas:draw(_, cr, w, h)
+        if w <= 0 or h <= 0 then return end
+        local rad = math.min(radius, w / 2, h / 2)
+        cr:save()
+
+        local br, bg, bb = gears.color.parse_color(beautiful.bg_normal or "#1e1e2e")
+        gears.shape.rounded_rect(cr, w, h, rad)
+        cr:set_source_rgba(br or 0.12, bg or 0.12, bb or 0.18, 0.88)
+        cr:fill()
+
+        if snap.img and snap.w > 0 and snap.h > 0 then
+            cr:save()
+            gears.shape.rounded_rect(cr, w, h, rad)
+            cr:clip()
+            cr:scale(w / snap.w, h / snap.h)
+            cr:set_source_surface(snap.img, 0, 0)
+            local pat = cr:get_source()
+            if pat and pat.set_filter then pat:set_filter(cairo.Filter.BILINEAR) end
+            cr:paint()
+            cr:restore()
+        elseif snap.icon then
+            local iw, ih = 32, 32
+            if gears.surface.get_size then
+                local ok_sz, w2, h2 = pcall(gears.surface.get_size, snap.icon)
+                if ok_sz and w2 and h2 and w2 > 0 and h2 > 0 then
+                    iw, ih = w2, h2
+                end
+            end
+            local sz = math.min(48, math.floor(math.min(w, h) * 0.45))
+            cr:save()
+            cr:translate(math.floor((w - sz) / 2), math.floor((h - sz) / 2))
+            cr:scale(sz / iw, sz / ih)
+            cr:set_source_surface(snap.icon, 0, 0)
+            cr:paint()
+            cr:restore()
+        end
+
+        local col = beautiful.bg_focus or beautiful.popup_accent or beautiful.border_focus or "#74c7ec"
+        local r, g, b = gears.color.parse_color(col)
+        if w > 4 and h > 4 then
+            cr:translate(1, 1)
+            gears.shape.rounded_rect(cr, w - 2, h - 2, math.max(0, rad - 1))
+            cr:set_source_rgba(r or 0.45, g or 0.78, b or 0.93, 0.92)
+            cr:set_line_width(2)
+            cr:stroke()
+        end
+        cr:restore()
+    end
+
     preview_box = wibox({
         ontop = true,
         visible = false,
+        input_passthrough = true,
+        opacity = 0.92,
         bg = "#00000000",
         border_width = 0,
-        type = "utility",
-        widget = preview_bg,
+        type = "dnd",
+        widget = preview_canvas,
     })
-    return preview_box, preview_bg
+    return preview_box, preview_canvas
 end
 
 local function in_rect(x, y, g)
@@ -88,24 +152,33 @@ function M.start(c)
         return
     end
     local last_dx, last_dy = 0, 0
-    local pbox, pbg
+    local pbox, pcanvas
+    local orig_opacity
 
     if mod then
-        pbox, pbg = get_preview()
-        pbg.shape_border_color = beautiful.bg_focus or beautiful.popup_accent or beautiful.border_focus or "#74c7ec"
+        pbox, pcanvas = get_preview()
+        snap.img, snap.w, snap.h = capture_snapshot(c, g0.width, g0.height)
+        local ok_ic, ic = pcall(gears.surface, c.icon)
+        snap.icon = (not snap.img and ok_ic) and ic or nil
+        orig_opacity = c.opacity
+        c.opacity = math.min(orig_opacity or 1, 0.30)
         pbox:geometry(outer_geom(g0, c))
+        pcanvas:emit_signal("widget::redraw_needed")
         pbox.visible = true
     end
 
     mousegrabber.run(function(m)
         if not c.valid then
             if pbox then pbox.visible = false end
+            snap.img, snap.w, snap.h, snap.icon = nil, nil, nil, nil
             return false
         end
 
         if not m.buttons[3] then
             if mod then
                 if pbox then pbox.visible = false end
+                snap.img, snap.w, snap.h, snap.icon = nil, nil, nil, nil
+                c.opacity = orig_opacity or 1
                 if last_dx ~= 0 or last_dy ~= 0 then
                     mod.drag_abs(st, last_dx, last_dy)
                 end
@@ -120,6 +193,7 @@ function M.start(c)
             local geom = mod.preview_abs and mod.preview_abs(st, dx, dy) or calc_geom(g0, dx, dy, left, top)
             if geom and pbox then
                 pbox:geometry(outer_geom(geom, c))
+                pcanvas:emit_signal("widget::redraw_needed")
             end
         else
             local geom = calc_geom(g0, dx, dy, left, top)

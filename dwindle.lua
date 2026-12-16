@@ -968,10 +968,9 @@ function M.drag_move(c)
     local orig_ontop = c.ontop
     local orig_bc = c.border_color
 
-    -- Keep original client mapped & unresized (opacity 0) while dragging its compact ghost
+    -- Unmap real client while keeping its BSP slot reserved so picom leaves zero blur overlay
     dragging_tag[c] = orig_key
-    c.floating = true
-    c.opacity = 0
+    c.hidden = true
 
     ghost:geometry({
         x = math.floor(start_m.x - grab_rx * gw + 0.5),
@@ -991,6 +990,7 @@ function M.drag_move(c)
         ghost_state.img = nil
         ghost_state.icon = nil
         if c.valid then
+            c.hidden = false
             c.ontop = orig_ontop
             c.opacity = orig_opacity or 1
             c.border_color = (client.focus == c) and beautiful.border_focus or beautiful.border_normal or orig_bc
@@ -1021,7 +1021,6 @@ function M.drag_move(c)
                 preview.visible = false
                 c:move_to_tag(next_t)
                 next_t:view_only()
-                client.focus = c
             end
         end
 
@@ -1106,7 +1105,6 @@ function M.drag_move(c)
         cleanup_drag()
         local cur_tag = c.first_tag or (c.screen and c.screen.selected_tag)
         local same_origin = (c.screen == orig_s) and (cur_tag == orig_tag)
-        c.floating = false
 
         if target and target.valid then
             if side == "center" then
