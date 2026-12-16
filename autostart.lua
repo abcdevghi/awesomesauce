@@ -26,5 +26,5 @@ else
     awful.spawn.with_shell("zen-browser")
     awful.spawn.with_shell("warp-taskbar")
     awful.spawn.with_shell("fdm --hidden")
-    awful.spawn.with_shell(home .. "/Applications/zalo_d0822d43a2ded5facc1ceeccf04120b6.appimage --no-sandbox")
+    awful.spawn.with_shell("zalom3ui")
 end

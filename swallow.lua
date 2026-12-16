@@ -1,7 +1,9 @@
 -- Terminal window swallowing:
 -- When a tiled terminal spawns a tiled GUI child (mpv, zathura, sxiv, etc.),
 -- hide the terminal and place the child in its exact tiled slot until exit.
+local awful = require("awful")
 local gears = require("gears")
+local dwindle = require("dwindle")
 
 local TERMINALS = {
     kitty = true,
@@ -65,6 +67,9 @@ client.connect_signal("manage", function(c)
         if not parent or not parent.valid or parent.hidden then return end
         swallowed_by[c] = parent
         c:swap(parent)
+        if awful.layout.get(parent.screen) == dwindle then
+            dwindle.replace(parent, c)
+        end
         parent.hidden = true
         parent.skip_taskbar = true
         client.focus = c
@@ -77,6 +82,9 @@ client.connect_signal("unmanage", function(c)
     if not parent then return end
     swallowed_by[c] = nil
     if parent.valid then
+        if awful.layout.get(parent.screen) == dwindle then
+            dwindle.replace(c, parent)
+        end
         parent.hidden = false
         parent.skip_taskbar = false
         client.focus = parent

@@ -1,0 +1,10 @@
+* {
+    bg:      #1a1110CC;
+    bg-alt:  #231918CC;
+    surface: #322826E6;
+    fg:      #f1dedc;
+    dim:     #d8c2be;
+    accent:  #ffb4a9;
+    urgent:  #ffb4ab;
+}
+element-text { highlight: bold #ffb4a9; }

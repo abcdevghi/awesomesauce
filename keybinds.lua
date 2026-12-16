@@ -16,6 +16,49 @@ local sink, source = "@DEFAULT_AUDIO_SINK@", "@DEFAULT_AUDIO_SOURCE@"
 local M = {}
 
 -- Helpers ---------------------------------------------------------------
+local kb_focus_pos
+
+local function mark_kb_focus()
+    local mc = mouse.coords()
+    kb_focus_pos = { x = mc.x, y = mc.y }
+end
+
+function M.allow_mouse_enter()
+    if not kb_focus_pos then return true end
+    local mc = mouse.coords()
+    if math.abs(mc.x - kb_focus_pos.x) <= 2 and math.abs(mc.y - kb_focus_pos.y) <= 2 then
+        return false
+    end
+    kb_focus_pos = nil
+    return true
+end
+
+client.connect_signal("mouse::enter", function()
+    if M.allow_mouse_enter() then
+        kb_focus_pos = nil
+    end
+end)
+
+local function resolve_target(fallback_c)
+    if kb_focus_pos then
+        local mc = mouse.coords()
+        if math.abs(mc.x - kb_focus_pos.x) <= 2 and math.abs(mc.y - kb_focus_pos.y) <= 2 then
+            return (client.focus and client.focus.valid) and client.focus or fallback_c
+        end
+        kb_focus_pos = nil
+    end
+    local obj = mouse.current_client
+    local target = (obj and obj.valid) and obj or nil
+    if not target and fallback_c and fallback_c.valid then
+        target = fallback_c
+    end
+    if target and target.valid and client.focus ~= target then
+        client.focus = target
+        target:raise()
+    end
+    return target
+end
+
 local function sh(cmd)
     return function() awful.spawn.with_shell(cmd) end
 end
@@ -67,6 +110,7 @@ local function focus_dir(dir)
         awful.client.focus.global_bydirection(dir)
         if client.focus and client.focus ~= before then
             client.focus:raise()
+            mark_kb_focus()
         else
             local cur_s = (before and before.valid) and before.screen or awful.screen.focused()
             local ns = cur_s and cur_s:get_next_in_direction(dir)
@@ -74,6 +118,7 @@ local function focus_dir(dir)
                 awful.screen.focus(ns)
                 local g = ns.geometry
                 mouse.coords({ x = g.x + g.width / 2, y = g.y + g.height / 2 }, true)
+                kb_focus_pos = nil
             end
         end
     end
@@ -95,19 +140,39 @@ end
 
 local function swap_dir(dir)
     return function()
-        local c = client.focus
-        if not c then return end
+        local c = resolve_target(client.focus)
+        if not c or not c.valid then return end
+        mark_kb_focus()
         if c.floating then
             move_floating_dir(c, dir, 40)
             return
         end
+        if awful.layout.get(c.screen) == dwindle then
+            local target = dwindle.neighbor(c, dir)
+            if target then
+                dwindle.swap(c, target)
+            else
+                local ns = c.screen:get_next_in_direction(dir)
+                if ns and ns ~= c.screen then
+                    local old_s = c.screen
+                    c:move_to_screen(ns.index)
+                    if ns.selected_tag then c:tags({ ns.selected_tag }) end
+                    if old_s and old_s.valid then awful.layout.arrange(old_s) end
+                    client.focus = c
+                    c:raise()
+                end
+            end
+            return
+        end
         local g0 = c:geometry()
         awful.client.swap.bydirection(dir, c)
+        awful.layout.arrange(c.screen)
         local g1 = c:geometry()
         if g1.x == g0.x and g1.y == g0.y and g1.width == g0.width and g1.height == g0.height then
             local ns = c.screen:get_next_in_direction(dir)
             if ns and ns ~= c.screen then
                 c:move_to_screen(ns.index)
+                if ns.selected_tag then c:tags({ ns.selected_tag }) end
                 client.focus = c
                 c:raise()
             end
@@ -116,8 +181,9 @@ local function swap_dir(dir)
 end
 
 local function resize_active(dx, dy)
-    local c = client.focus
-    if not c then return end
+    local c = resolve_target(client.focus)
+    if not c or not c.valid then return end
+    mark_kb_focus()
     if c.floating then
         local g = c:geometry()
         local nw = math.max(120, g.width + dx)
@@ -151,8 +217,20 @@ local function toggle_floating(c)
         c.floating = true
         if c._float_geom then
             c:geometry(c._float_geom)
-            awful.placement.no_offscreen(c)
+            awful.placement.no_offscreen(c, { honor_workarea = true })
+        else
+            local wa = (c.screen or awful.screen.focused()).workarea
+            local g = c:geometry()
+            if g.width > wa.width * 0.8 or g.height > wa.height * 0.8 then
+                c:geometry({
+                    width = math.floor(wa.width * 0.7),
+                    height = math.floor(wa.height * 0.7),
+                })
+            end
+            awful.placement.centered(c, { honor_workarea = true })
+            c._float_geom = c:geometry()
         end
+        c:raise()
     end
 end
 
@@ -281,9 +359,9 @@ M.globalkeys = gears.table.join(
     key({ alt }, "j", focus_dir("down"), "focus down", "focus"),
     key({ alt }, "k", focus_dir("up"), "focus up", "focus"),
     key({ alt }, "l", focus_dir("right"), "focus right", "focus"),
-    key({ mod }, "j", function() awful.client.focus.byidx(1); if client.focus then client.focus:raise() end end, "focus next window", "focus"),
-    key({ mod }, "k", function() awful.client.focus.byidx(-1); if client.focus then client.focus:raise() end end, "focus previous window", "focus"),
-    key({ mod }, "u", awful.client.urgent.jumpto, "jump to urgent window", "focus"),
+    key({ mod }, "j", function() awful.client.focus.byidx(1); if client.focus then client.focus:raise(); mark_kb_focus() end end, "focus next window", "focus"),
+    key({ mod }, "k", function() awful.client.focus.byidx(-1); if client.focus then client.focus:raise(); mark_kb_focus() end end, "focus previous window", "focus"),
+    key({ mod }, "u", function() awful.client.urgent.jumpto(); mark_kb_focus() end, "jump to urgent window", "focus"),
     key({ alt, shift }, "Left", function()
         awful.screen.focus_bydirection("left")
         local g = awful.screen.focused().geometry
@@ -302,8 +380,8 @@ M.globalkeys = gears.table.join(
     key({ mod, shift }, "Down", swap_dir("down"), "move/swap down", "window"),
     key({ mod, shift }, "h", swap_dir("left"), "move/swap left", "window"),
     key({ mod, shift }, "l", swap_dir("right"), "move/swap right", "window"),
-    key({ mod, shift }, "j", function() awful.client.swap.byidx(1) end, "swap with next window", "window"),
-    key({ mod, shift }, "k", function() awful.client.swap.byidx(-1) end, "swap with previous window", "window"),
+    key({ mod, shift }, "j", swap_dir("down"), "move/swap down", "window"),
+    key({ mod, shift }, "k", swap_dir("up"), "move/swap up", "window"),
 
     -- Workspaces (1-9, no wrap)
     key({ mod }, "Left", go(-1), "previous workspace", "workspace"),
@@ -321,11 +399,19 @@ M.globalkeys = gears.table.join(
     key({ mod, shift }, "bracketleft", function() resize_active(0, -40) end, "shrink height / move divider up", "layout"),
     key({ mod }, "i", function() master.inc_master(awful.screen.focused(), 1) end, "add left master window", "layout"),
     key({ mod, shift }, "i", function() master.inc_master(awful.screen.focused(), -1) end, "remove left master window", "layout"),
-    key({ mod }, "backslash", function() awful.layout.inc(1) end, "switch layout (master / dwindle)", "layout"),
+    key({ mod, ctrl }, "v", function() dwindle.next_axis = "v" end, "split next window side by side", "layout"),
+    key({ mod, ctrl }, "b", function() dwindle.next_axis = "h" end, "split next window below", "layout"),
+    key({ mod }, "backslash", function()
+        if #awful.layout.layouts > 1 then
+            awful.layout.inc(1)
+        else
+            dwindle.toggle_split(resolve_target(client.focus))
+        end
+    end, "switch layout / toggle split", "layout"),
     key({ mod }, "slash", function()
         local s = awful.screen.focused()
         if awful.layout.get(s) == dwindle then
-            dwindle.toggle_split(client.focus)
+            dwindle.toggle_split(resolve_target(client.focus))
         else
             master.cycle_ncol(s)
         end
@@ -361,6 +447,19 @@ M.globalkeys = gears.table.join(
     key({}, "XF86MonBrightnessUp", function() awesome.emit_signal("brightness::adjust", 10) end, "brightness up", "media"),
     key({}, "XF86MonBrightnessDown", function() awesome.emit_signal("brightness::adjust", -10) end, "brightness down", "media")
 )
+
+local function wrap_clientkeys(keys)
+    for _, k in ipairs(keys) do
+        local orig = k.trigger
+        if type(orig) == "function" then
+            k.trigger = function(c, ...)
+                local target = resolve_target(c) or c
+                return orig(target, ...)
+            end
+        end
+    end
+    return keys
+end
 
 -- Workspace number keys
 for i = 1, 9 do
@@ -435,10 +534,18 @@ M.clientkeys = gears.table.join(
     key({ mod }, "m", function(c) c.minimized = true end, "minimise", "window"),
     key({ mod }, "o", function(c) c.ontop = not c.ontop end, "toggle on top", "window"),
     key({ mod }, "s", function(c) c.sticky = not c.sticky end, "toggle sticky", "window"),
-    key({ mod, ctrl }, "Return", function(c) c:swap(awful.client.getmaster()) end, "promote to master", "window"),
+    key({ mod, ctrl }, "Return", function(c)
+        if awful.layout.get(c.screen) == dwindle then
+            dwindle.promote(c)
+        else
+            c:swap(awful.client.getmaster())
+        end
+    end, "promote to master", "window"),
     key({ mod, alt }, "Left", to_screen("left"), "move window to output left", "window"),
     key({ mod, alt }, "Right", to_screen("right"), "move window to output right", "window")
 )
+
+M.clientkeys = wrap_clientkeys(M.clientkeys)
 
 -- Mouse -----------------------------------------------------------------
 -- Mod+scroll switches workspace (1-9, no wrap); replaces mouse-scroll-move.py
@@ -463,12 +570,16 @@ M.clientbuttons = gears.table.join(
     end),
     awful.button({ mod }, 1, function(c)
         c:emit_signal("request::activate", "mouse_click", { raise = true })
-        mouseresize.start_move(c)
+        if c.floating then
+            mouseresize.start_move(c)
+        else
+            require("dwindle").drag_move(c)
+        end
     end),
     awful.button({ mod }, 2, function(c) c:kill() end),
-    awful.button({ mod }, 3, function(c)
+awful.button({ mod }, 3, function(c)
         c:emit_signal("request::activate", "mouse_click", { raise = true })
-        mouseresize.start(c)
+        mouseresize.start(c, { preview = not c.floating })
     end),
     awful.button({ mod, alt }, 3, function(c)
         c:emit_signal("request::activate", "mouse_click", { raise = true })

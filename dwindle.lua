@@ -1,25 +1,39 @@
 -- Hyprland-style BSP dwindle layout:
 --   * New tiled windows split the currently focused tiled window along its longer
 --     axis (w >= h -> vertical split, else horizontal) in a persistent binary tree.
+--   * M.next_axis ("v" or "h") forces the direction of the next split.
 --   * Closing/floating a window collapses only its parent split and promotes its sibling.
 --   * Swaps (drag-swap, Mod+Shift+Arrows, Mod+Ctrl+Return) swap leaves inside the tree.
 --   * Supports per-split ratios, togglesplit (Mod+/), pseudo-tiling (Mod+Shift+d),
 --     monocle (Mod+Shift+f), and 1:1 edge-drag / keyboard resizing.
 local awful = require("awful")
+local gears = require("gears")
 local beautiful = require("beautiful")
+local wibox = require("wibox")
 
 local M = { name = "dwindle" }
 
-local trees = setmetatable({}, { __mode = "k" })       -- tag/screen -> root BSP node
-local prev_orders = setmetatable({}, { __mode = "k" }) -- tag/screen -> ordered client list
-local focus_tick = setmetatable({}, { __mode = "k" })  -- client -> monotonic focus timestamp
-local pseudo = setmetatable({}, { __mode = "k" })      -- client -> { width, height }
-local monocle = setmetatable({}, { __mode = "k" })     -- client -> bool (Hyprland fullscreen 1)
+local trees = setmetatable({}, { __mode = "k" })        -- tag/screen -> root BSP node
+local prev_orders = setmetatable({}, { __mode = "k" })  -- tag/screen -> ordered client list
+local focus_tick = setmetatable({}, { __mode = "k" })   -- client -> monotonic focus timestamp
+local pseudo = setmetatable({}, { __mode = "k" })       -- client -> { width, height }
+local monocle = setmetatable({}, { __mode = "k" })      -- client -> bool (Hyprland fullscreen 1)
+local dragging_tag = setmetatable({}, { __mode = "k" }) -- client -> tag/screen key while detached for drag
 
 local tick = 0
 client.connect_signal("focus", function(c)
     tick = tick + 1
     focus_tick[c] = tick
+    if not c.floating and not c.fullscreen and c.screen then
+        local cleared = false
+        for _, m in ipairs(c.screen.clients) do
+            if m ~= c and monocle[m] then
+                monocle[m] = nil
+                cleared = true
+            end
+        end
+        if cleared then awful.layout.arrange(c.screen) end
+    end
 end)
 
 local function area(wa, single)
@@ -90,9 +104,19 @@ local function prune(node, keep_set)
 end
 
 local function node_axis(node, w, h)
-    local ax = (w >= h) and "v" or "h"
+    node.axis = node.axis or ((w >= h) and "v" or "h") -- fixed once chosen
+    local ax = node.axis
     if node.flipped then ax = (ax == "v") and "h" or "v" end
     return ax
+end
+
+-- Number of equal columns (ax "v") or rows (ax "h") inside a subtree
+local function span(node, ax)
+    if node.client or not node.axis then return 1 end
+    local own = node.axis
+    if node.flipped then own = (own == "v") and "h" or "v" end
+    if own ~= ax then return 1 end
+    return span(node.first, ax) + span(node.second, ax)
 end
 
 -- Compute leaf and split-node rectangles without padding.
@@ -109,7 +133,9 @@ local function layout_tree(node, x, y, w, h, geos, rects, parents, axes)
     end
     local ax = node_axis(node, w, h)
     if axes then axes[node] = ax end
-    local r = node.ratio or 0.5
+    local a, b = span(node.first, ax), span(node.second, ax)
+    local r = node.ratio or a / (a + b) -- manual resize overrides
+    node.eff = r
     if ax == "v" then
         local cw = math.floor(w * r)
         layout_tree(node.first, x, y, cw, h, geos, rects, parents, axes)
@@ -123,7 +149,10 @@ end
 
 -- Split target leaf `target_c` (in-place on its parent slot or root) with `new_c`.
 local function split_leaf(root, target_c, new_c)
-    if not root then return { client = new_c } end
+    if not root then
+        M.next_axis = nil
+        return { client = new_c }
+    end
     local leaf, parent = find_leaf(root, target_c, nil)
     if not leaf then
         local leaves = {}
@@ -133,11 +162,12 @@ local function split_leaf(root, target_c, new_c)
         _, parent = find_leaf(root, leaf.client, nil)
     end
     local split_node = {
+        axis = M.next_axis,
         flipped = false,
-        ratio = 0.5,
         first = leaf,
         second = { client = new_c },
     }
+    M.next_axis = nil
     if not parent then
         return split_node
     elseif parent.first == leaf then
@@ -204,6 +234,9 @@ local function sync_tree(key, cls, wa)
     for _, c in ipairs(cls) do
         if not in_tree[c] then new_count = new_count + 1 end
     end
+    if new_count > 0 then
+        for _, c in ipairs(cls) do monocle[c] = nil end
+    end
 
     local last_added
     for _, c in ipairs(cls) do
@@ -241,17 +274,37 @@ end
 function M.arrange(p)
     local cls = p.clients
     local s = resolve_screen(p.screen)
+    for _, c in ipairs(s.clients) do
+        if c.fullscreen then return end -- leave the tree untouched
+    end
     local key = tree_key(s)
-    if #cls == 0 then
+    local has_drag = false
+    for dc, dk in pairs(dragging_tag) do
+        if dk == key and dc.valid then has_drag = true; break end
+    end
+    if #cls == 0 and not has_drag then
         trees[key] = nil
         prev_orders[key] = {}
         return
     end
 
-    local single = (#cls == 1) and not pseudo[cls[1]]
-    local wa = area(p.workarea, single)
-    local root = sync_tree(key, cls, wa)
+    local root
+    local single
+    local wa
+    if has_drag and trees[key] then
+        root = trees[key]
+        local leaves = {}
+        collect_leaves(root, leaves)
+        single = (#leaves <= 1) and (#cls == 1 and not pseudo[cls[1]])
+        wa = area(p.workarea, single)
+    else
+        single = (#cls == 1) and not pseudo[cls[1]]
+        wa = area(p.workarea, single)
+        root = sync_tree(key, cls, wa)
+    end
     local geos = {}
+    -- First pass fixes new split directions, second sizes them evenly
+    layout_tree(root, wa.x, wa.y, wa.width, wa.height, geos)
     layout_tree(root, wa.x, wa.y, wa.width, wa.height, geos)
 
     local half = single and 0 or math.floor((beautiful.window_gap or 4) / 2)
@@ -294,17 +347,23 @@ function M.arrange(p)
     end
 end
 
+local function layout_wa(s, single)
+    local p = awful.layout.parameters(nil, s)
+    return area((p and p.workarea) or s.workarea, single)
+end
+
 -- Find the nearest horizontal and vertical BSP divider nodes bordering client `c`
 -- around pointer (px, py), matching Hyprland dwindle corner/edge resizing.
 function M.begin(c, px, py)
     if not c or not c.valid then return nil end
     local s = resolve_screen(c.screen)
     local key = tree_key(s)
-    local wa = area(s.workarea)
-    local cls = s.tiled_clients or awful.client.tiled(s)
+    local cls = awful.client.tiled(s)
+    local wa = layout_wa(s, (#cls == 1) and not pseudo[c])
     local root = sync_tree(key, cls, wa)
     if not root then return nil end
 
+    local ps = pseudo[c]
     local geos, rects, parents, axes = {}, {}, {}, {}
     layout_tree(root, wa.x, wa.y, wa.width, wa.height, geos, rects, parents, axes)
 
@@ -329,22 +388,38 @@ function M.begin(c, px, py)
     end
 
     local mx, my = g.x + g.w / 2, g.y + g.h / 2
-    local hn = px and ((px < mx) and (left_n or right_n) or (right_n or left_n)) or (right_n or left_n)
-    local vn = py and ((py < my) and (top_n or bottom_n) or (bottom_n or top_n)) or (bottom_n or top_n)
-    if not hn and not vn then return nil end
+    local want_left = px and (px < mx) or false
+    local want_top = py and (py < my) or false
+    local hn = px and (want_left and (left_n or right_n) or (right_n or left_n)) or (right_n or left_n)
+    local vn = py and (want_top and (top_n or bottom_n) or (bottom_n or top_n)) or (bottom_n or top_n)
+    if not hn and not vn and not ps then return nil end
 
     return {
         s = s,
+        client = c,
         hn = hn,
         vn = vn,
-        r0_h = hn and (hn.ratio or 0.5) or nil,
+        h_sign = (hn and hn == left_n) and -1 or 1,
+        v_sign = (vn and vn == top_n) and -1 or 1,
+        left = want_left,
+        top = want_top,
+        pseudo0 = ps and { width = ps.width, height = ps.height } or nil,
+        r0_h = hn and (hn.ratio or hn.eff) or nil,
         w0_h = hn and rects[hn] and rects[hn].w or nil,
-        r0_v = vn and (vn.ratio or 0.5) or nil,
+        r0_v = vn and (vn.ratio or vn.eff) or nil,
         h0_v = vn and rects[vn] and rects[vn].h or nil,
     }
 end
 
 function M.drag_abs(st, total_dx, total_dy)
+    if st.pseudo0 and pseudo[st.client] then
+        local dw = (st.left and -total_dx or total_dx) * 2
+        local dh = (st.top and -total_dy or total_dy) * 2
+        pseudo[st.client].width = math.max(120, st.pseudo0.width + dw)
+        pseudo[st.client].height = math.max(120, st.pseudo0.height + dh)
+        awful.layout.arrange(st.s)
+        return
+    end
     if st.hn and st.w0_h and st.w0_h > 0 then
         st.hn.ratio = math.min(0.9, math.max(0.1, st.r0_h + total_dx / st.w0_h))
     end
@@ -354,26 +429,93 @@ function M.drag_abs(st, total_dx, total_dy)
     awful.layout.arrange(st.s)
 end
 
+function M.preview_abs(st, total_dx, total_dy)
+    local c = st and st.client
+    if not c or not c.valid then return nil end
+    local key = tree_key(st.s)
+    local root = trees[key]
+    if not root then return nil end
+
+    local cls = awful.client.tiled(st.s)
+    local single = (#cls == 1) and not pseudo[c]
+    local wa = layout_wa(st.s, single)
+
+    local prev_hr = st.hn and st.hn.ratio
+    local prev_vr = st.vn and st.vn.ratio
+
+    if not st.pseudo0 then
+        if st.hn and st.w0_h and st.w0_h > 0 then
+            st.hn.ratio = math.min(0.9, math.max(0.1, st.r0_h + total_dx / st.w0_h))
+        end
+        if st.vn and st.h0_v and st.h0_v > 0 then
+            st.vn.ratio = math.min(0.9, math.max(0.1, st.r0_v + total_dy / st.h0_v))
+        end
+    end
+
+    local geos = {}
+    layout_tree(root, wa.x, wa.y, wa.width, wa.height, geos)
+
+    if not st.pseudo0 then
+        if st.hn then st.hn.ratio = prev_hr end
+        if st.vn then st.vn.ratio = prev_vr end
+    end
+
+    local g = geos[c]
+    if not g then return nil end
+
+    local half = single and 0 or math.floor((beautiful.window_gap or 4) / 2)
+    local bw = c.border_width or 0
+    local max_w = math.max(1, g.w - 2 * half - 2 * bw)
+    local max_h = math.max(1, g.h - 2 * half - 2 * bw)
+
+    local ps = pseudo[c]
+    if ps and st.pseudo0 then
+        local dw = (st.left and -total_dx or total_dx) * 2
+        local dh = (st.top and -total_dy or total_dy) * 2
+        local pw = math.max(120, math.min(st.pseudo0.width + dw, max_w))
+        local ph = math.max(120, math.min(st.pseudo0.height + dh, max_h))
+        return {
+            x = g.x + half + math.floor((max_w - pw) / 2),
+            y = g.y + half + math.floor((max_h - ph) / 2),
+            width = pw,
+            height = ph,
+        }
+    end
+
+    return {
+        x = g.x + half,
+        y = g.y + half,
+        width = max_w,
+        height = max_h,
+    }
+end
+
 function M.drag(st, dx, dy)
     local key = tree_key(st.s)
     local root = trees[key]
     if not root then return end
-    local wa = area(st.s.workarea)
+    local wa = layout_wa(st.s)
     local geos, rects = {}, {}
     layout_tree(root, wa.x, wa.y, wa.width, wa.height, geos, rects)
     if st.hn and dx ~= 0 and rects[st.hn] and rects[st.hn].w > 0 then
-        st.hn.ratio = math.min(0.9, math.max(0.1, (st.hn.ratio or 0.5) + dx / rects[st.hn].w))
+        st.hn.ratio = math.min(0.9, math.max(0.1, (st.hn.ratio or st.hn.eff) + dx / rects[st.hn].w))
     end
     if st.vn and dy ~= 0 and rects[st.vn] and rects[st.vn].h > 0 then
-        st.vn.ratio = math.min(0.9, math.max(0.1, (st.vn.ratio or 0.5) + dy / rects[st.vn].h))
+        st.vn.ratio = math.min(0.9, math.max(0.1, (st.vn.ratio or st.vn.eff) + dy / rects[st.vn].h))
     end
     awful.layout.arrange(st.s)
 end
 
 function M.adjust(c, dx, dy)
+    if pseudo[c] then
+        pseudo[c].width = math.max(120, (pseudo[c].width or 120) + dx)
+        pseudo[c].height = math.max(120, (pseudo[c].height or 120) + dy)
+        awful.layout.arrange(c.screen)
+        return true
+    end
     local st = M.begin(c)
     if not st then return false end
-    M.drag(st, dx, dy)
+    M.drag(st, dx * st.h_sign, dy * st.v_sign)
     return true
 end
 
@@ -382,7 +524,7 @@ function M.toggle_split(c)
     if not c or not c.valid or c.floating then return false end
     local s = resolve_screen(c.screen)
     local key = tree_key(s)
-    local cls = s.tiled_clients or awful.client.tiled(s)
+    local cls = awful.client.tiled(s)
     local root = sync_tree(key, cls, area(s.workarea))
     if not root then return false end
     local _, parent = find_leaf(root, c, nil)
@@ -440,7 +582,7 @@ client.connect_signal("property::fullscreen", function(c)
     if c.fullscreen and monocle[c] then monocle[c] = nil end
 end)
 
--- Rebuild 50/50 BSP tree and clear per-client pseudo/monocle overrides
+-- Rebuild the BSP tree and clear per-client pseudo/monocle overrides
 function M.reset(s)
     s = resolve_screen(s)
     if not s then return end
@@ -452,6 +594,408 @@ function M.reset(s)
         monocle[c] = nil
     end
     awful.layout.arrange(s)
+end
+
+-- Replace `old_c` with `new_c` in its existing BSP slot (used by window swallowing).
+function M.replace(old_c, new_c)
+    if not old_c or not new_c then return false end
+    local key = (old_c.first_tag and trees[old_c.first_tag]) and old_c.first_tag or tree_key(old_c.screen)
+    local root = trees[key]
+    if not root then return false end
+    local leaf = find_leaf(root, old_c, nil)
+    if not leaf then return false end
+    leaf.client = new_c
+    if prev_orders[key] then
+        for i, c in ipairs(prev_orders[key]) do
+            if c == old_c then
+                prev_orders[key][i] = new_c
+                break
+            end
+        end
+    end
+    if pseudo[old_c] then
+        pseudo[new_c] = pseudo[old_c]
+        pseudo[old_c] = nil
+    end
+    if monocle[old_c] then
+        monocle[new_c] = true
+        monocle[old_c] = nil
+    end
+    return true
+end
+
+local function screen_at(x, y, fallback)
+    for s in screen do
+        local g = s.geometry
+        if x >= g.x and x < g.x + g.width and y >= g.y and y < g.y + g.height then
+            return s
+        end
+    end
+    return fallback
+end
+
+-- i3-style drag and drop: place `c` on one side of `target` (supports cross-monitor)
+function M.drop(c, target, side)
+    if not c or not c.valid or not target or not target.valid then return end
+    local s = target.screen
+    local old_s = c.screen
+    if old_s and old_s ~= s then
+        local old_key = tree_key(old_s)
+        if trees[old_key] then
+            local old_leaves, old_keep = {}, {}
+            collect_leaves(trees[old_key], old_leaves)
+            for _, l in ipairs(old_leaves) do
+                if l.client ~= c then old_keep[l.client] = true end
+            end
+            trees[old_key] = prune(trees[old_key], old_keep)
+        end
+        c:move_to_screen(s.index)
+        if s.selected_tag then c:tags({ s.selected_tag }) end
+    end
+
+    local key = tree_key(s)
+    local leaves, keep = {}, {}
+    local cur_root = trees[key] or sync_tree(key, awful.client.tiled(s), layout_wa(s))
+    collect_leaves(cur_root, leaves)
+    for _, l in ipairs(leaves) do
+        if l.client ~= c then keep[l.client] = true end
+    end
+    local root = prune(cur_root, keep)
+    local leaf, parent = find_leaf(root, target, nil)
+    if not leaf then return end
+
+    local moved = { client = c }
+    local before = (side == "left" or side == "top")
+    local node = {
+        axis = (side == "left" or side == "right") and "v" or "h",
+        flipped = false,
+        first = before and moved or leaf,
+        second = before and leaf or moved,
+    }
+    if not parent then root = node
+    elseif parent.first == leaf then parent.first = node
+    else parent.second = node end
+
+    trees[key] = root
+    if old_s and old_s.valid and old_s ~= s then awful.layout.arrange(old_s) end
+    awful.layout.arrange(s)
+    client.focus = c
+    c:raise()
+end
+
+-- Swap two tiled clients by exchanging their BSP leaves (supports cross-monitor).
+function M.swap(c, target)
+    if not c or not c.valid or not target or not target.valid or c == target then
+        return false
+    end
+
+    local s = target.screen
+    local old_s = c.screen
+    if old_s ~= s then
+        local old_key = tree_key(old_s)
+        local new_key = tree_key(s)
+        local old_cls = awful.client.tiled(old_s)
+        local new_cls = awful.client.tiled(s)
+        local old_root = sync_tree(old_key, old_cls, area(old_s.workarea))
+        local new_root = sync_tree(new_key, new_cls, area(s.workarea))
+        local a = find_leaf(old_root, c, nil)
+        local b = find_leaf(new_root, target, nil)
+        if not a or not b then return false end
+        a.client = target
+        b.client = c
+        c:move_to_screen(s.index)
+        if s.selected_tag then c:tags({ s.selected_tag }) end
+        target:move_to_screen(old_s.index)
+        if old_s.selected_tag then target:tags({ old_s.selected_tag }) end
+        awful.layout.arrange(old_s)
+        awful.layout.arrange(s)
+        client.focus = c
+        c:raise()
+        return true
+    end
+
+    local key = tree_key(s)
+    local cls = awful.client.tiled(s)
+    local root = sync_tree(key, cls, area(s.workarea))
+    if not root then return false end
+
+    local a = find_leaf(root, c, nil)
+    local b = find_leaf(root, target, nil)
+    if not a or not b then return false end
+
+    a.client, b.client = b.client, a.client
+    awful.layout.arrange(s)
+    client.focus = c
+    c:raise()
+    return true
+end
+
+function M.neighbor(c, dir)
+    if not c or not c.valid then return nil end
+    local s = resolve_screen(c.screen)
+    local cls = awful.client.tiled(s)
+    local cg = c:geometry()
+    local rects, clients = {}, {}
+    for _, cl in ipairs(cls) do
+        if cl ~= c and cl.valid then
+            clients[#clients + 1] = cl
+            rects[#clients] = cl:geometry()
+        end
+    end
+    if #rects == 0 then return nil end
+    local idx = gears.geometry.rectangle.get_in_direction(dir, rects, cg)
+    return idx and clients[idx] or nil
+end
+
+function M.promote(c)
+    if not c or not c.valid or c.floating then return false end
+    local s = resolve_screen(c.screen)
+    local key = tree_key(s)
+    local cls = awful.client.tiled(s)
+    local root = sync_tree(key, cls, area(s.workarea))
+    if not root then return false end
+    local leaves = {}
+    collect_leaves(root, leaves)
+    local first = leaves[1] and leaves[1].client
+    if not first or first == c then return false end
+    return M.swap(c, first)
+end
+
+-- Which tiled window and which drop zone is under the pointer.
+-- The central 60% is the swap zone; the outer 20% strips keep edge-splitting.
+local function drop_spot(c, x, y)
+    local s = screen_at(x, y, c.screen)
+    if not s then return nil end
+    for _, t in ipairs(awful.client.tiled(s)) do
+        local g = t:geometry()
+        if t ~= c and x >= g.x and x < g.x + g.width and y >= g.y and y < g.y + g.height then
+            local dx = (x - g.x) / g.width - 0.5
+            local dy = (y - g.y) / g.height - 0.5
+
+            if math.abs(dx) < 0.30 and math.abs(dy) < 0.30 then
+                return t, "center", g, s
+            end
+
+            local side
+            if math.abs(dx) > math.abs(dy) then
+                side = dx < 0 and "left" or "right"
+            else
+                side = dy < 0 and "top" or "bottom"
+            end
+            return t, side, g, s
+        end
+    end
+    return nil, nil, nil, s
+end
+
+local preview, goal
+local SPEED = 0.7 -- share of the remaining distance per frame (0-1, higher is faster)
+local anim = require("gears").timer({ timeout = 1 / 60 })
+anim:connect_signal("timeout", function()
+    local now, step, done = preview:geometry(), {}, true
+    for _, k in ipairs({ "x", "y", "width", "height" }) do
+        local d = goal[k] - now[k]
+        if math.abs(d) < 2 then
+            step[k] = goal[k]
+        else
+            step[k] = math.floor(now[k] + d * SPEED + 0.5)
+            done = false
+        end
+    end
+    preview:geometry(step)
+    if done then anim:stop() end
+end)
+
+function M.drag_move(c)
+    if mousegrabber.isrunning() then return end
+    if c.floating or c.fullscreen then
+        if not c.fullscreen then awful.mouse.client.move(c) end
+        return
+    end
+    local radius = tonumber(beautiful.window_radius or beautiful.border_radius) or 10
+    preview = preview or wibox({
+        ontop = false,
+        above = true,
+        visible = false,
+        opacity = 0.25,
+        bg = beautiful.bg_focus or beautiful.border_focus or "#89b4fa",
+        border_width = 2,
+        border_color = beautiful.bg_focus or beautiful.border_focus or "#89b4fa",
+        shape = function(cr, w, h) gears.shape.rounded_rect(cr, w, h, radius) end,
+    })
+
+    local start_m = mouse.coords()
+    local orig_geom = c:geometry()
+    local grab_dx = start_m.x - orig_geom.x
+    local grab_dy = start_m.y - orig_geom.y
+    local orig_s = c.screen
+    local orig_key = tree_key(orig_s)
+    local orig_tag = c.first_tag or (orig_s and orig_s.selected_tag)
+    local orig_opacity = c.opacity
+    local orig_ontop = c.ontop
+    local orig_bc = c.border_color
+
+    -- Detach visually while keeping its original tiled slot reserved until release
+    dragging_tag[c] = orig_key
+    c.floating = true
+    c.ontop = true
+    c.opacity = math.min(orig_opacity or 1, 0.68)
+    c.border_color = beautiful.bg_focus or beautiful.border_focus or orig_bc
+    c:geometry(orig_geom)
+    c:raise()
+
+    local target, side, drop_s
+    local prev_b4, prev_b5 = false, false
+
+    local function cleanup_drag()
+        dragging_tag[c] = nil
+        if c.valid then
+            c.ontop = orig_ontop
+            c.opacity = orig_opacity or 1
+            c.border_color = (client.focus == c) and beautiful.border_focus or beautiful.border_normal or orig_bc
+        end
+    end
+
+    mousegrabber.run(function(m)
+        if not c.valid then
+            dragging_tag[c] = nil
+            if anim.started then anim:stop() end
+            preview.visible = false
+            return false
+        end
+
+        local b4 = m.buttons[4] == true
+        local b5 = m.buttons[5] == true
+        local scroll = (b4 and not prev_b4) and -1 or ((b5 and not prev_b5) and 1 or 0)
+        prev_b4, prev_b5 = b4, b5
+        if scroll ~= 0 then
+            local s = c.screen or awful.screen.focused()
+            local cur_t = c.first_tag or (s and s.selected_tag)
+            local next_t = cur_t and s and s.tags[cur_t.index + scroll]
+            if next_t then
+                if anim.started then anim:stop() end
+                preview.visible = false
+                c:move_to_tag(next_t)
+                next_t:view_only()
+                client.focus = c
+                c:raise()
+            end
+        end
+
+        local g
+        target, side, g, drop_s = drop_spot(c, m.x, m.y)
+        if m.buttons[1] then
+            c:geometry({
+                x = m.x - grab_dx,
+                y = m.y - grab_dy,
+                width = orig_geom.width,
+                height = orig_geom.height,
+            })
+
+            if target or (drop_s and drop_s ~= c.screen) then
+                local r
+                if not target then
+                    r = drop_s.workarea
+                    side = "screen"
+                elseif side == "center" then
+                    -- Match the central 60% x 60% swap hitbox.
+                    r = {
+                        x = g.x + math.floor(g.width * 0.20),
+                        y = g.y + math.floor(g.height * 0.20),
+                        width = math.floor(g.width * 0.60),
+                        height = math.floor(g.height * 0.60)
+                    }
+                else
+                    r = { x = g.x, y = g.y, width = g.width, height = g.height }
+                    if side == "left" or side == "right" then
+                        r.width = math.floor(g.width / 2)
+                    else
+                        r.height = math.floor(g.height / 2)
+                    end
+                    if side == "right" then r.x = g.x + g.width - r.width end
+                    if side == "bottom" then r.y = g.y + g.height - r.height end
+                end
+                goal = r
+
+                -- Only set the initial grow-in geometry when the preview first appears;
+                -- subsequent zone/target changes interpolate smoothly from current geometry.
+                if not preview.visible then
+                    if anim.started then anim:stop() end
+
+                    local start
+                    if side == "center" or side == "screen" then
+                        local sw = math.max(1, math.floor(r.width * 0.20))
+                        local sh = math.max(1, math.floor(r.height * 0.20))
+                        start = {
+                            x = r.x + math.floor((r.width - sw) / 2),
+                            y = r.y + math.floor((r.height - sh) / 2),
+                            width = sw,
+                            height = sh
+                        }
+                    elseif side == "left" then
+                        local t = math.min(6, r.width)
+                        start = { x = r.x, y = r.y, width = t, height = r.height }
+                    elseif side == "right" then
+                        local t = math.min(6, r.width)
+                        start = { x = r.x + r.width - t, y = r.y, width = t, height = r.height }
+                    elseif side == "top" then
+                        local t = math.min(6, r.height)
+                        start = { x = r.x, y = r.y, width = r.width, height = t }
+                    else -- bottom
+                        local t = math.min(6, r.height)
+                        start = { x = r.x, y = r.y + r.height - t, width = r.width, height = t }
+                    end
+
+                    preview:geometry(start)
+                    preview.visible = true
+                    c:raise()
+                end
+
+                if not anim.started then anim:start() end
+            else
+                if anim.started then anim:stop() end
+                preview.visible = false
+            end
+            return true
+        end
+
+        if anim.started then anim:stop() end
+        preview.visible = false
+        cleanup_drag()
+        local cur_tag = c.first_tag or (c.screen and c.screen.selected_tag)
+        local same_origin = (c.screen == orig_s) and (cur_tag == orig_tag)
+        c.floating = false
+
+        if target and target.valid then
+            if side == "center" then
+                if same_origin then
+                    M.swap(c, target)
+                else
+                    if target.screen ~= c.screen then
+                        c:move_to_screen(target.screen.index)
+                        if target.screen.selected_tag then c:tags({ target.screen.selected_tag }) end
+                    end
+                    M.swap(c, target)
+                    if orig_s and orig_s.valid and orig_s ~= target.screen then awful.layout.arrange(orig_s) end
+                end
+            else
+                M.drop(c, target, side)
+            end
+        elseif drop_s and drop_s ~= c.screen then
+            c:move_to_screen(drop_s.index)
+            if drop_s.selected_tag then c:tags({ drop_s.selected_tag }) end
+            if orig_s and orig_s.valid then awful.layout.arrange(orig_s) end
+            awful.layout.arrange(drop_s)
+        else
+            if orig_s and orig_s.valid and orig_s ~= c.screen then awful.layout.arrange(orig_s) end
+            if c.screen and c.screen.valid then awful.layout.arrange(c.screen) end
+        end
+        if c.valid then
+            client.focus = c
+            c:raise()
+        end
+        return false
+    end, "fleur")
 end
 
 return M
