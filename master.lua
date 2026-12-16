@@ -9,8 +9,10 @@ local beautiful = require("beautiful")
 local M = { name = "master" }
 
 local states = setmetatable({}, { __mode = "k" })  -- tag/screen -> { mwfact, nmaster, ncol, wfact }
-local pseudo = setmetatable({}, { __mode = "k" })  -- client -> { width, height }
-local monocle = setmetatable({}, { __mode = "k" }) -- client -> bool
+local pseudo = setmetatable({}, { __mode = "k" })         -- client -> { width, height }
+local monocle = setmetatable({}, { __mode = "k" })        -- client -> bool
+local reserved = setmetatable({}, { __mode = "k" })       -- client -> bool while hidden for resize preview
+local reserved_order = setmetatable({}, { __mode = "k" }) -- state_key -> ordered client list
 
 local function clamp(v, lo, hi)
     return math.min(hi, math.max(lo, v))
@@ -25,6 +27,64 @@ end
 local function state_key(s)
     s = resolve_screen(s)
     return (s and s.selected_tag) or s
+end
+
+local function on_selected_tag(c, s)
+    if not c or not c.valid or c.screen ~= s then return false end
+    for _, t in ipairs(c:tags()) do
+        if t.selected then return true end
+    end
+    return false
+end
+
+local function tiled_with_reserved(s, base)
+    local key = state_key(s)
+    local saved = reserved_order[key]
+    if not saved then return base end
+    local any = false
+    for _, cl in ipairs(saved) do
+        if reserved[cl] and cl.valid then any = true; break end
+    end
+    if not any then
+        reserved_order[key] = nil
+        return base
+    end
+    local out, seen = {}, {}
+    for _, cl in ipairs(saved) do
+        if cl.valid and not cl.floating and not cl.fullscreen and on_selected_tag(cl, s)
+            and ((not cl.hidden) or reserved[cl]) then
+            out[#out + 1] = cl
+            seen[cl] = true
+        end
+    end
+    for _, cl in ipairs(base) do
+        if not seen[cl] then
+            out[#out + 1] = cl
+            seen[cl] = true
+        end
+    end
+    return out
+end
+
+function M.reserve(c, on)
+    if not c or not c.valid then return end
+    local s = resolve_screen(c.screen)
+    local key = state_key(s)
+    if on then
+        reserved[c] = true
+        if key and not reserved_order[key] then
+            reserved_order[key] = s.tiled_clients or awful.client.tiled(s)
+        end
+    else
+        reserved[c] = nil
+        if key and reserved_order[key] then
+            local keep = false
+            for _, cl in ipairs(reserved_order[key]) do
+                if reserved[cl] and cl.valid then keep = true; break end
+            end
+            if not keep then reserved_order[key] = nil end
+        end
+    end
 end
 
 local function get_state(s)
@@ -132,9 +192,9 @@ local function layout_column(col, y, h, st, geos)
 end
 
 function M.arrange(p)
-    local cls = p.clients
-    if #cls == 0 then return end
     local s = resolve_screen(p.screen)
+    local cls = tiled_with_reserved(s, p.clients)
+    if #cls == 0 then return end
     local st = get_state(s)
     local single = (#cls == 1) and not pseudo[cls[1]]
     local wa = area(p.workarea, single)
@@ -153,32 +213,34 @@ function M.arrange(p)
 
     for _, c in ipairs(cls) do
         sync_border(c, single or (mono and c == mono))
-        local bw = c.border_width or 0
-        if mono and c == mono then
-            p.geometries[c] = {
-                x = wa.x + half, y = wa.y + half,
-                width = math.max(1, wa.width - 2 * half - 2 * bw),
-                height = math.max(1, wa.height - 2 * half - 2 * bw),
-            }
-        else
-            local g = geos[c] or { x = wa.x, y = wa.y, w = wa.width, h = wa.height }
-            local max_w = math.max(1, g.w - 2 * half - 2 * bw)
-            local max_h = math.max(1, g.h - 2 * half - 2 * bw)
-            local ps = pseudo[c]
-            if ps then
-                local pw = math.max(120, math.min(ps.width or max_w, max_w))
-                local ph = math.max(120, math.min(ps.height or max_h, max_h))
+        if not c.hidden then
+            local bw = c.border_width or 0
+            if mono and c == mono then
                 p.geometries[c] = {
-                    x = g.x + half + math.floor((max_w - pw) / 2),
-                    y = g.y + half + math.floor((max_h - ph) / 2),
-                    width = pw,
-                    height = ph,
+                    x = wa.x + half, y = wa.y + half,
+                    width = math.max(1, wa.width - 2 * half - 2 * bw),
+                    height = math.max(1, wa.height - 2 * half - 2 * bw),
                 }
             else
-                p.geometries[c] = {
-                    x = g.x + half, y = g.y + half,
-                    width = max_w, height = max_h,
-                }
+                local g = geos[c] or { x = wa.x, y = wa.y, w = wa.width, h = wa.height }
+                local max_w = math.max(1, g.w - 2 * half - 2 * bw)
+                local max_h = math.max(1, g.h - 2 * half - 2 * bw)
+                local ps = pseudo[c]
+                if ps then
+                    local pw = math.max(120, math.min(ps.width or max_w, max_w))
+                    local ph = math.max(120, math.min(ps.height or max_h, max_h))
+                    p.geometries[c] = {
+                        x = g.x + half + math.floor((max_w - pw) / 2),
+                        y = g.y + half + math.floor((max_h - ph) / 2),
+                        width = pw,
+                        height = ph,
+                    }
+                else
+                    p.geometries[c] = {
+                        x = g.x + half, y = g.y + half,
+                        width = max_w, height = max_h,
+                    }
+                end
             end
         end
     end
@@ -188,7 +250,7 @@ function M.begin(c, px, py)
     if not c or not c.valid then return nil end
     local s = resolve_screen(c.screen)
     local st = get_state(s)
-    local cls = s.tiled_clients or awful.client.tiled(s)
+    local cls = tiled_with_reserved(s, s.tiled_clients or awful.client.tiled(s))
     if #cls == 0 then return nil end
     local single = (#cls == 1) and not pseudo[c]
     local wa = area(s.workarea, single)
@@ -310,7 +372,7 @@ function M.preview_abs(drag, total_dx, total_dy)
     local c = drag and drag.client
     if not c or not c.valid then return nil end
     local st = drag.st
-    local cls = drag.s.tiled_clients or awful.client.tiled(drag.s)
+    local cls = tiled_with_reserved(drag.s, drag.s.tiled_clients or awful.client.tiled(drag.s))
     if #cls == 0 then return nil end
     local single = (#cls == 1) and not pseudo[c]
     local wa = area(drag.s.workarea, single)

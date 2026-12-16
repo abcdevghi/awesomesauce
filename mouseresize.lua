@@ -153,15 +153,14 @@ function M.start(c)
     end
     local last_dx, last_dy = 0, 0
     local pbox, pcanvas
-    local orig_opacity
 
     if mod then
         pbox, pcanvas = get_preview()
         snap.img, snap.w, snap.h = capture_snapshot(c, g0.width, g0.height)
         local ok_ic, ic = pcall(gears.surface, c.icon)
         snap.icon = (not snap.img and ok_ic) and ic or nil
-        orig_opacity = c.opacity
-        c.opacity = math.min(orig_opacity or 1, 0.30)
+        if mod.reserve then mod.reserve(c, true) end
+        c.hidden = true
         pbox:geometry(outer_geom(g0, c))
         pcanvas:emit_signal("widget::redraw_needed")
         pbox.visible = true
@@ -169,6 +168,7 @@ function M.start(c)
 
     mousegrabber.run(function(m)
         if not c.valid then
+            if mod and mod.reserve then mod.reserve(c, false) end
             if pbox then pbox.visible = false end
             snap.img, snap.w, snap.h, snap.icon = nil, nil, nil, nil
             return false
@@ -178,9 +178,16 @@ function M.start(c)
             if mod then
                 if pbox then pbox.visible = false end
                 snap.img, snap.w, snap.h, snap.icon = nil, nil, nil, nil
-                c.opacity = orig_opacity or 1
+                if mod.reserve then mod.reserve(c, false) end
+                c.hidden = false
                 if last_dx ~= 0 or last_dy ~= 0 then
                     mod.drag_abs(st, last_dx, last_dy)
+                else
+                    awful.layout.arrange(c.screen)
+                end
+                if c.valid then
+                    client.focus = c
+                    c:raise()
                 end
             end
             return false

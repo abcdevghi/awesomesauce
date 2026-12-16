@@ -20,6 +20,9 @@ local focus_tick = setmetatable({}, { __mode = "k" })   -- client -> monotonic f
 local pseudo = setmetatable({}, { __mode = "k" })       -- client -> { width, height }
 local monocle = setmetatable({}, { __mode = "k" })      -- client -> bool (Hyprland fullscreen 1)
 local dragging_tag = setmetatable({}, { __mode = "k" }) -- client -> tag/screen key while detached for drag
+local reserved = setmetatable({}, { __mode = "k" })     -- client -> bool while temporarily hidden for preview
+local landing_geom = setmetatable({}, { __mode = "k" }) -- client -> outer geometry computed while hidden
+local ghost_state = {}
 
 local tick = 0
 client.connect_signal("focus", function(c)
@@ -67,6 +70,35 @@ end
 local function tree_key(s)
     s = resolve_screen(s)
     return (s and s.selected_tag) or s
+end
+
+local function on_selected_tag(c, s)
+    if not c or not c.valid or c.screen ~= s then return false end
+    for _, t in ipairs(c:tags()) do
+        if t.selected then return true end
+    end
+    return false
+end
+
+local function tiled_clients(s, base)
+    local out, seen = {}, {}
+    for _, cl in ipairs(base or awful.client.tiled(s)) do
+        out[#out + 1] = cl
+        seen[cl] = true
+    end
+    for cl, _ in pairs(reserved) do
+        if not seen[cl] and cl.valid and not cl.floating and not cl.fullscreen and on_selected_tag(cl, s) then
+            out[#out + 1] = cl
+            seen[cl] = true
+        end
+    end
+    return out
+end
+
+function M.reserve(c, on)
+    if not c then return end
+    reserved[c] = on and true or nil
+    if not on then landing_geom[c] = nil end
 end
 
 local function collect_leaves(node, out)
@@ -273,8 +305,8 @@ local function sync_tree(key, cls, wa)
 end
 
 function M.arrange(p)
-    local cls = p.clients
     local s = resolve_screen(p.screen)
+    local cls = tiled_clients(s, p.clients)
     for _, c in ipairs(s.clients) do
         if c.fullscreen then return end -- leave the tree untouched
     end
@@ -318,8 +350,9 @@ function M.arrange(p)
     for _, c in ipairs(cls) do
         sync_border(c, single or (mono and c == mono))
         local bw = c.border_width or 0
+        local target_g
         if mono and c == mono then
-            p.geometries[c] = {
+            target_g = {
                 x = wa.x + half, y = wa.y + half,
                 width = math.max(1, wa.width - 2 * half - 2 * bw),
                 height = math.max(1, wa.height - 2 * half - 2 * bw),
@@ -332,18 +365,33 @@ function M.arrange(p)
             if ps then
                 local pw = math.max(120, math.min(ps.width or max_w, max_w))
                 local ph = math.max(120, math.min(ps.height or max_h, max_h))
-                p.geometries[c] = {
+                target_g = {
                     x = g.x + half + math.floor((max_w - pw) / 2),
                     y = g.y + half + math.floor((max_h - ph) / 2),
                     width = pw,
                     height = ph,
                 }
             else
-                p.geometries[c] = {
+                target_g = {
                     x = g.x + half, y = g.y + half,
                     width = max_w, height = max_h,
                 }
             end
+        end
+        if reserved[c] then
+            local lg = {
+                x = target_g.x - bw,
+                y = target_g.y - bw,
+                width = target_g.width + 2 * bw,
+                height = target_g.height + 2 * bw,
+            }
+            landing_geom[c] = lg
+            if ghost_state.mode == "land" and ghost_state.client == c then
+                ghost_state.goal = lg
+            end
+        end
+        if not c.hidden then
+            p.geometries[c] = target_g
         end
     end
 end
@@ -359,7 +407,7 @@ function M.begin(c, px, py)
     if not c or not c.valid then return nil end
     local s = resolve_screen(c.screen)
     local key = tree_key(s)
-    local cls = awful.client.tiled(s)
+    local cls = tiled_clients(s)
     local wa = layout_wa(s, (#cls == 1) and not pseudo[c])
     local root = sync_tree(key, cls, wa)
     if not root then return nil end
@@ -439,7 +487,7 @@ function M.preview_abs(st, total_dx, total_dy)
     local root = trees[key]
     if not root then return nil end
 
-    local cls = awful.client.tiled(st.s)
+    local cls = tiled_clients(st.s)
     local single = (#cls == 1) and not pseudo[c]
     local wa = layout_wa(st.s, single)
 
@@ -527,7 +575,7 @@ function M.toggle_split(c)
     if not c or not c.valid or c.floating then return false end
     local s = resolve_screen(c.screen)
     local key = tree_key(s)
-    local cls = awful.client.tiled(s)
+    local cls = tiled_clients(s)
     local root = sync_tree(key, cls, area(s.workarea))
     if not root then return false end
     local _, parent = find_leaf(root, c, nil)
@@ -658,7 +706,7 @@ function M.drop(c, target, side)
 
     local key = tree_key(s)
     local leaves, keep = {}, {}
-    local cur_root = trees[key] or sync_tree(key, awful.client.tiled(s), layout_wa(s))
+    local cur_root = trees[key] or sync_tree(key, tiled_clients(s), layout_wa(s))
     collect_leaves(cur_root, leaves)
     for _, l in ipairs(leaves) do
         if l.client ~= c then keep[l.client] = true end
@@ -682,8 +730,10 @@ function M.drop(c, target, side)
     trees[key] = root
     if old_s and old_s.valid and old_s ~= s then awful.layout.arrange(old_s) end
     awful.layout.arrange(s)
-    client.focus = c
-    c:raise()
+    if not c.hidden then
+        client.focus = c
+        c:raise()
+    end
 end
 
 -- Swap two tiled clients by exchanging their BSP leaves (supports cross-monitor).
@@ -697,8 +747,8 @@ function M.swap(c, target)
     if old_s ~= s then
         local old_key = tree_key(old_s)
         local new_key = tree_key(s)
-        local old_cls = awful.client.tiled(old_s)
-        local new_cls = awful.client.tiled(s)
+        local old_cls = tiled_clients(old_s)
+        local new_cls = tiled_clients(s)
         local old_root = sync_tree(old_key, old_cls, area(old_s.workarea))
         local new_root = sync_tree(new_key, new_cls, area(s.workarea))
         local a = find_leaf(old_root, c, nil)
@@ -712,13 +762,15 @@ function M.swap(c, target)
         if old_s.selected_tag then target:tags({ old_s.selected_tag }) end
         awful.layout.arrange(old_s)
         awful.layout.arrange(s)
-        client.focus = c
-        c:raise()
+        if not c.hidden then
+            client.focus = c
+            c:raise()
+        end
         return true
     end
 
     local key = tree_key(s)
-    local cls = awful.client.tiled(s)
+    local cls = tiled_clients(s)
     local root = sync_tree(key, cls, area(s.workarea))
     if not root then return false end
 
@@ -728,15 +780,17 @@ function M.swap(c, target)
 
     a.client, b.client = b.client, a.client
     awful.layout.arrange(s)
-    client.focus = c
-    c:raise()
+    if not c.hidden then
+        client.focus = c
+        c:raise()
+    end
     return true
 end
 
 function M.neighbor(c, dir)
     if not c or not c.valid then return nil end
     local s = resolve_screen(c.screen)
-    local cls = awful.client.tiled(s)
+    local cls = tiled_clients(s)
     local cg = c:geometry()
     local rects, clients = {}, {}
     for _, cl in ipairs(cls) do
@@ -754,7 +808,7 @@ function M.promote(c)
     if not c or not c.valid or c.floating then return false end
     local s = resolve_screen(c.screen)
     local key = tree_key(s)
-    local cls = awful.client.tiled(s)
+    local cls = tiled_clients(s)
     local root = sync_tree(key, cls, area(s.workarea))
     if not root then return false end
     local leaves = {}
@@ -848,11 +902,9 @@ local function ensure_preview()
     return preview
 end
 
-local ghost_state = {}
-
-local function make_ghost_surface(c, ow, oh, gw, gh, rad)
+local function make_ghost_surface(c, ow, oh)
     local ok_s, src = pcall(gears.surface, c.content)
-    if not ok_s or not src then return nil end
+    if not ok_s or not src then return nil, nil, nil end
     local sw, sh = ow, oh
     if gears.surface.get_size then
         local ok_sz, w2, h2 = pcall(gears.surface.get_size, src)
@@ -860,17 +912,13 @@ local function make_ghost_surface(c, ow, oh, gw, gh, rad)
             sw, sh = w2, h2
         end
     end
-    local img = cairo.ImageSurface(cairo.Format.ARGB32, gw, gh)
+    if sw <= 0 or sh <= 0 then return nil, nil, nil end
+    local img = cairo.ImageSurface(cairo.Format.ARGB32, sw, sh)
     local cr = cairo.Context(img)
-    gears.shape.rounded_rect(cr, gw, gh, rad)
-    cr:clip()
-    cr:scale(gw / sw, gh / sh)
     cr:set_source_surface(src, 0, 0)
-    local pat = cr:get_source()
-    if pat and pat.set_filter then pat:set_filter(cairo.Filter.BILINEAR) end
     local ok_p = pcall(function() cr:paint() end)
-    if not ok_p then return nil end
-    return img
+    if not ok_p then return nil, nil, nil end
+    return img, sw, sh
 end
 
 local function ensure_ghost()
@@ -883,33 +931,37 @@ local function ensure_ghost()
         if w <= 0 or h <= 0 then return end
         local rad = math.min(radius, w / 2, h / 2)
         cr:save()
-        if ghost_state.img then
+
+        local br, bg, bb = gears.color.parse_color(beautiful.bg_normal or "#1e1e2e")
+        gears.shape.rounded_rect(cr, w, h, rad)
+        cr:set_source_rgba(br or 0.12, bg or 0.12, bb or 0.18, 0.88)
+        cr:fill()
+
+        if ghost_state.img and ghost_state.sw > 0 and ghost_state.sh > 0 then
+            cr:save()
             gears.shape.rounded_rect(cr, w, h, rad)
             cr:clip()
+            cr:scale(w / ghost_state.sw, h / ghost_state.sh)
             cr:set_source_surface(ghost_state.img, 0, 0)
+            local pat = cr:get_source()
+            if pat and pat.set_filter then pat:set_filter(cairo.Filter.BILINEAR) end
             cr:paint()
-            cr:reset_clip()
-        else
-            local br, bg, bb = gears.color.parse_color(beautiful.bg_normal or "#1e1e2e")
-            gears.shape.rounded_rect(cr, w, h, rad)
-            cr:set_source_rgba(br or 0.12, bg or 0.12, bb or 0.18, 0.92)
-            cr:fill()
-            if ghost_state.icon then
-                local iw, ih = 32, 32
-                if gears.surface.get_size then
-                    local ok_sz, w2, h2 = pcall(gears.surface.get_size, ghost_state.icon)
-                    if ok_sz and w2 and h2 and w2 > 0 and h2 > 0 then
-                        iw, ih = w2, h2
-                    end
+            cr:restore()
+        elseif ghost_state.icon then
+            local iw, ih = 32, 32
+            if gears.surface.get_size then
+                local ok_sz, w2, h2 = pcall(gears.surface.get_size, ghost_state.icon)
+                if ok_sz and w2 and h2 and w2 > 0 and h2 > 0 then
+                    iw, ih = w2, h2
                 end
-                local sz = math.min(48, math.floor(math.min(w, h) * 0.45))
-                cr:save()
-                cr:translate(math.floor((w - sz) / 2), math.floor((h - sz) / 2))
-                cr:scale(sz / iw, sz / ih)
-                cr:set_source_surface(ghost_state.icon, 0, 0)
-                cr:paint()
-                cr:restore()
             end
+            local sz = math.min(48, math.floor(math.min(w, h) * 0.45))
+            cr:save()
+            cr:translate(math.floor((w - sz) / 2), math.floor((h - sz) / 2))
+            cr:scale(sz / iw, sz / ih)
+            cr:set_source_surface(ghost_state.icon, 0, 0)
+            cr:paint()
+            cr:restore()
         end
 
         local col = beautiful.bg_focus or beautiful.border_focus or "#89b4fa"
@@ -927,7 +979,7 @@ local function ensure_ghost()
     ghost = wibox({
         ontop = true,
         type = "dnd",
-        opacity = 0.86,
+        opacity = 0.90,
         visible = false,
         input_passthrough = true,
         bg = "#00000000",
@@ -937,69 +989,148 @@ local function ensure_ghost()
     return ghost
 end
 
+local ghost_anim = gears.timer({ timeout = 1 / 60 })
+
+local function finish_landing()
+    if ghost_anim.started then ghost_anim:stop() end
+    local lc = ghost_state.client
+    ghost_state.mode = nil
+    ghost_state.client = nil
+    ghost_state.goal = nil
+    ghost_state.img = nil
+    ghost_state.sw = nil
+    ghost_state.sh = nil
+    ghost_state.icon = nil
+    if ghost then ghost.visible = false end
+    if lc then
+        reserved[lc] = nil
+        landing_geom[lc] = nil
+        if lc.valid then
+            lc.hidden = false
+            client.focus = lc
+            lc:raise()
+            if lc.screen and lc.screen.valid then
+                awful.layout.arrange(lc.screen)
+            end
+        end
+    end
+end
+
+ghost_anim:connect_signal("timeout", function()
+    local cur = ghost_state.cur
+    if not cur or not ghost then
+        finish_landing()
+        return
+    end
+    if ghost_state.mode == "shrink" then
+        local dw = ghost_state.gw - cur.width
+        local dh = ghost_state.gh - cur.height
+        local done = (math.abs(dw) < 2 and math.abs(dh) < 2)
+        cur.width = done and ghost_state.gw or math.floor(cur.width + dw * 0.35 + 0.5)
+        cur.height = done and ghost_state.gh or math.floor(cur.height + dh * 0.35 + 0.5)
+        cur.x = math.floor(ghost_state.mx - ghost_state.grab_rx * cur.width + 0.5)
+        cur.y = math.floor(ghost_state.my - ghost_state.grab_ry * cur.height + 0.5)
+        ghost:geometry(cur)
+        if done then
+            ghost_anim:stop()
+            ghost_state.mode = nil
+        end
+    elseif ghost_state.mode == "land" then
+        local lc = ghost_state.client
+        local goal_g = ghost_state.goal
+        if not lc or not lc.valid or not goal_g then
+            finish_landing()
+            return
+        end
+        local done = true
+        for _, k in ipairs({ "x", "y", "width", "height" }) do
+            local d = goal_g[k] - cur[k]
+            if math.abs(d) < 2 then
+                cur[k] = goal_g[k]
+            else
+                cur[k] = math.floor(cur[k] + d * 0.42 + 0.5)
+                done = false
+            end
+        end
+        ghost:geometry(cur)
+        if done then finish_landing() end
+    else
+        ghost_anim:stop()
+    end
+end)
+
 function M.drag_move(c)
     if mousegrabber.isrunning() then return end
     if c.floating or c.fullscreen then
         if not c.fullscreen then awful.mouse.client.move(c) end
         return
     end
+    if ghost_state.mode == "land" or ghost_state.client then
+        finish_landing()
+    end
     ensure_ghost()
 
     local start_m = mouse.coords()
     local orig_geom = c:geometry()
-    local ow = math.max(1, orig_geom.width)
-    local oh = math.max(1, orig_geom.height)
-    local grab_rx = math.max(0, math.min(1, (start_m.x - orig_geom.x) / ow))
-    local grab_ry = math.max(0, math.min(1, (start_m.y - orig_geom.y) / oh))
+    local bw = c.border_width or 0
+    local start_outer = {
+        x = orig_geom.x - bw,
+        y = orig_geom.y - bw,
+        width = math.max(1, orig_geom.width + 2 * bw),
+        height = math.max(1, orig_geom.height + 2 * bw),
+    }
+    local ow = start_outer.width
+    local oh = start_outer.height
+    local grab_rx = math.max(0, math.min(1, (start_m.x - start_outer.x) / ow))
+    local grab_ry = math.max(0, math.min(1, (start_m.y - start_outer.y) / oh))
     local sc = math.min(0.48, 460 / ow, 340 / oh)
     sc = math.max(sc, math.min(1, 180 / math.max(ow, oh)))
     local gw = math.max(80, math.floor(ow * sc + 0.5))
     local gh = math.max(60, math.floor(oh * sc + 0.5))
-    local radius = tonumber(beautiful.window_radius or beautiful.border_radius) or 10
 
-    ghost_state.img = make_ghost_surface(c, ow, oh, gw, gh, math.min(radius, gw / 2, gh / 2))
+    ghost_state.img, ghost_state.sw, ghost_state.sh = make_ghost_surface(c, orig_geom.width, orig_geom.height)
     local ok_ic, ic = pcall(gears.surface, c.icon)
     ghost_state.icon = (not ghost_state.img and ok_ic) and ic or nil
 
     local orig_s = c.screen
     local orig_key = tree_key(orig_s)
     local orig_tag = c.first_tag or (orig_s and orig_s.selected_tag)
-    local orig_opacity = c.opacity
-    local orig_ontop = c.ontop
-    local orig_bc = c.border_color
 
     -- Unmap real client while keeping its BSP slot reserved so picom leaves zero blur overlay
     dragging_tag[c] = orig_key
+    reserved[c] = true
     c.hidden = true
 
-    ghost:geometry({
-        x = math.floor(start_m.x - grab_rx * gw + 0.5),
-        y = math.floor(start_m.y - grab_ry * gh + 0.5),
-        width = gw,
-        height = gh,
-    })
+    ghost_state.cur = {
+        x = start_outer.x,
+        y = start_outer.y,
+        width = start_outer.width,
+        height = start_outer.height,
+    }
+    ghost_state.gw = gw
+    ghost_state.gh = gh
+    ghost_state.grab_rx = grab_rx
+    ghost_state.grab_ry = grab_ry
+    ghost_state.mx = start_m.x
+    ghost_state.my = start_m.y
+    ghost_state.mode = "shrink"
+
+    ghost:geometry(ghost_state.cur)
     ghost_canvas:emit_signal("widget::redraw_needed")
     ghost.visible = true
+    if not ghost_anim.started then ghost_anim:start() end
 
     local target, side, drop_s
     local prev_b4, prev_b5 = false, false
 
-    local function cleanup_drag()
-        dragging_tag[c] = nil
-        ghost.visible = false
-        ghost_state.img = nil
-        ghost_state.icon = nil
-        if c.valid then
-            c.hidden = false
-            c.ontop = orig_ontop
-            c.opacity = orig_opacity or 1
-            c.border_color = (client.focus == c) and beautiful.border_focus or beautiful.border_normal or orig_bc
-        end
-    end
-
     mousegrabber.run(function(m)
         if not c.valid then
             dragging_tag[c] = nil
+            reserved[c] = nil
+            landing_geom[c] = nil
+            ghost_state.mode = nil
+            ghost_state.client = nil
+            if ghost_anim.started then ghost_anim:stop() end
             ghost.visible = false
             ghost_state.img = nil
             ghost_state.icon = nil
@@ -1027,12 +1158,12 @@ function M.drag_move(c)
         local g
         target, side, g, drop_s = drop_spot(c, m.x, m.y)
         if m.buttons[1] then
-            ghost:geometry({
-                x = math.floor(m.x - grab_rx * gw + 0.5),
-                y = math.floor(m.y - grab_ry * gh + 0.5),
-                width = gw,
-                height = gh,
-            })
+            ghost_state.mx = m.x
+            ghost_state.my = m.y
+            local cur = ghost_state.cur
+            cur.x = math.floor(m.x - grab_rx * cur.width + 0.5)
+            cur.y = math.floor(m.y - grab_ry * cur.height + 0.5)
+            ghost:geometry(cur)
 
             if target or (drop_s and drop_s ~= c.screen) then
                 local r
@@ -1102,7 +1233,7 @@ function M.drag_move(c)
 
         if anim.started then anim:stop() end
         preview.visible = false
-        cleanup_drag()
+        dragging_tag[c] = nil
         local cur_tag = c.first_tag or (c.screen and c.screen.selected_tag)
         local same_origin = (c.screen == orig_s) and (cur_tag == orig_tag)
 
@@ -1130,10 +1261,41 @@ function M.drag_move(c)
             if orig_s and orig_s.valid and orig_s ~= c.screen then awful.layout.arrange(orig_s) end
             if c.screen and c.screen.valid then awful.layout.arrange(c.screen) end
         end
+
+        local dest = landing_geom[c]
         if c.valid then
-            client.focus = c
-            c:raise()
+            local ds = resolve_screen(c.screen)
+            local dkey = tree_key(ds)
+            local dcls = tiled_clients(ds)
+            local dsingle = (#dcls == 1) and not pseudo[c]
+            local dwa = layout_wa(ds, dsingle)
+            local droot = trees[dkey] or sync_tree(dkey, dcls, dwa)
+            if droot then
+                local dgeos = {}
+                layout_tree(droot, dwa.x, dwa.y, dwa.width, dwa.height, dgeos)
+                layout_tree(droot, dwa.x, dwa.y, dwa.width, dwa.height, dgeos)
+                local dg = dgeos[c]
+                if dg and not pseudo[c] then
+                    local half = dsingle and 0 or math.floor((beautiful.window_gap or 4) / 2)
+                    dest = {
+                        x = dg.x + half,
+                        y = dg.y + half,
+                        width = math.max(1, dg.w - 2 * half),
+                        height = math.max(1, dg.h - 2 * half),
+                    }
+                end
+            end
         end
+        dest = dest or start_outer
+        ghost_state.client = c
+        ghost_state.goal = {
+            x = dest.x,
+            y = dest.y,
+            width = math.max(1, dest.width),
+            height = math.max(1, dest.height),
+        }
+        ghost_state.mode = "land"
+        if not ghost_anim.started then ghost_anim:start() end
         return false
     end, "fleur")
 end
