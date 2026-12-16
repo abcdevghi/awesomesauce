@@ -791,8 +791,7 @@ local function drop_spot(c, x, y)
     return nil, nil, nil, s
 end
 
-local preview, preview_canvas, goal
-local preview_geom, drag_outer
+local preview, preview_canvas, ghost, ghost_canvas, goal
 local SPEED = 0.7 -- share of the remaining distance per frame (0-1, higher is faster)
 local anim = require("gears").timer({ timeout = 1 / 60 })
 anim:connect_signal("timeout", function()
@@ -806,9 +805,7 @@ anim:connect_signal("timeout", function()
             done = false
         end
     end
-    preview_geom = step
     preview:geometry(step)
-    if preview_canvas then preview_canvas:emit_signal("widget::redraw_needed") end
     if done then anim:stop() end
 end)
 
@@ -830,28 +827,11 @@ local function ensure_preview()
         cr:fill()
 
         if w > 4 and h > 4 then
-            cr:save()
             cr:translate(1, 1)
             gears.shape.rounded_rect(cr, w - 2, h - 2, math.max(0, rad - 1))
-            cr:set_source_rgba(r, g, b, 0.65)
+            cr:set_source_rgba(r, g, b, 0.70)
             cr:set_line_width(2)
             cr:stroke()
-            cr:restore()
-        end
-
-        local pg = preview_geom or preview:geometry()
-        if drag_outer and pg then
-            local lx = drag_outer.x - pg.x
-            local ly = drag_outer.y - pg.y
-            local dw, dh = drag_outer.width, drag_outer.height
-            if lx < w and ly < h and lx + dw > 0 and ly + dh > 0 then
-                cr:save()
-                cr:translate(lx, ly)
-                gears.shape.rounded_rect(cr, dw, dh, math.min(radius, dw / 2, dh / 2))
-                cr:set_operator(cairo.Operator.CLEAR)
-                cr:fill()
-                cr:restore()
-            end
         end
         cr:restore()
     end
@@ -868,14 +848,93 @@ local function ensure_preview()
     return preview
 end
 
-local function client_outer(c, geom)
-    local bw = c.border_width or 0
-    return {
-        x = geom.x - bw,
-        y = geom.y - bw,
-        width = geom.width + 2 * bw,
-        height = geom.height + 2 * bw,
-    }
+local ghost_state = {}
+
+local function make_ghost_surface(c, ow, oh, gw, gh, rad)
+    local ok_s, src = pcall(gears.surface, c.content)
+    if not ok_s or not src then return nil end
+    local sw, sh = ow, oh
+    if gears.surface.get_size then
+        local ok_sz, w2, h2 = pcall(gears.surface.get_size, src)
+        if ok_sz and w2 and h2 and w2 > 0 and h2 > 0 then
+            sw, sh = w2, h2
+        end
+    end
+    local img = cairo.ImageSurface(cairo.Format.ARGB32, gw, gh)
+    local cr = cairo.Context(img)
+    gears.shape.rounded_rect(cr, gw, gh, rad)
+    cr:clip()
+    cr:scale(gw / sw, gh / sh)
+    cr:set_source_surface(src, 0, 0)
+    local pat = cr:get_source()
+    if pat and pat.set_filter then pat:set_filter(cairo.Filter.BILINEAR) end
+    local ok_p = pcall(function() cr:paint() end)
+    if not ok_p then return nil end
+    return img
+end
+
+local function ensure_ghost()
+    ensure_preview() -- created first so ghost always stacks above preview
+    if ghost then return ghost end
+    local radius = tonumber(beautiful.window_radius or beautiful.border_radius) or 10
+    ghost_canvas = wibox.widget.base.make_widget()
+    function ghost_canvas:fit(_, w, h) return w, h end
+    function ghost_canvas:draw(_, cr, w, h)
+        if w <= 0 or h <= 0 then return end
+        local rad = math.min(radius, w / 2, h / 2)
+        cr:save()
+        if ghost_state.img then
+            gears.shape.rounded_rect(cr, w, h, rad)
+            cr:clip()
+            cr:set_source_surface(ghost_state.img, 0, 0)
+            cr:paint()
+            cr:reset_clip()
+        else
+            local br, bg, bb = gears.color.parse_color(beautiful.bg_normal or "#1e1e2e")
+            gears.shape.rounded_rect(cr, w, h, rad)
+            cr:set_source_rgba(br or 0.12, bg or 0.12, bb or 0.18, 0.92)
+            cr:fill()
+            if ghost_state.icon then
+                local iw, ih = 32, 32
+                if gears.surface.get_size then
+                    local ok_sz, w2, h2 = pcall(gears.surface.get_size, ghost_state.icon)
+                    if ok_sz and w2 and h2 and w2 > 0 and h2 > 0 then
+                        iw, ih = w2, h2
+                    end
+                end
+                local sz = math.min(48, math.floor(math.min(w, h) * 0.45))
+                cr:save()
+                cr:translate(math.floor((w - sz) / 2), math.floor((h - sz) / 2))
+                cr:scale(sz / iw, sz / ih)
+                cr:set_source_surface(ghost_state.icon, 0, 0)
+                cr:paint()
+                cr:restore()
+            end
+        end
+
+        local col = beautiful.bg_focus or beautiful.border_focus or "#89b4fa"
+        local r, g, b = gears.color.parse_color(col)
+        if w > 4 and h > 4 then
+            cr:translate(1, 1)
+            gears.shape.rounded_rect(cr, w - 2, h - 2, math.max(0, rad - 1))
+            cr:set_source_rgba(r or 0.54, g or 0.71, b or 0.98, 0.90)
+            cr:set_line_width(2)
+            cr:stroke()
+        end
+        cr:restore()
+    end
+
+    ghost = wibox({
+        ontop = true,
+        type = "dnd",
+        opacity = 0.86,
+        visible = false,
+        input_passthrough = true,
+        bg = "#00000000",
+        border_width = 0,
+        widget = ghost_canvas,
+    })
+    return ghost
 end
 
 function M.drag_move(c)
@@ -884,12 +943,24 @@ function M.drag_move(c)
         if not c.fullscreen then awful.mouse.client.move(c) end
         return
     end
-    ensure_preview()
+    ensure_ghost()
 
     local start_m = mouse.coords()
     local orig_geom = c:geometry()
-    local grab_dx = start_m.x - orig_geom.x
-    local grab_dy = start_m.y - orig_geom.y
+    local ow = math.max(1, orig_geom.width)
+    local oh = math.max(1, orig_geom.height)
+    local grab_rx = math.max(0, math.min(1, (start_m.x - orig_geom.x) / ow))
+    local grab_ry = math.max(0, math.min(1, (start_m.y - orig_geom.y) / oh))
+    local sc = math.min(0.48, 460 / ow, 340 / oh)
+    sc = math.max(sc, math.min(1, 180 / math.max(ow, oh)))
+    local gw = math.max(80, math.floor(ow * sc + 0.5))
+    local gh = math.max(60, math.floor(oh * sc + 0.5))
+    local radius = tonumber(beautiful.window_radius or beautiful.border_radius) or 10
+
+    ghost_state.img = make_ghost_surface(c, ow, oh, gw, gh, math.min(radius, gw / 2, gh / 2))
+    local ok_ic, ic = pcall(gears.surface, c.icon)
+    ghost_state.icon = (not ghost_state.img and ok_ic) and ic or nil
+
     local orig_s = c.screen
     local orig_key = tree_key(orig_s)
     local orig_tag = c.first_tag or (orig_s and orig_s.selected_tag)
@@ -897,23 +968,28 @@ function M.drag_move(c)
     local orig_ontop = c.ontop
     local orig_bc = c.border_color
 
-    -- Detach visually while keeping its original tiled slot reserved until release
+    -- Keep original client mapped & unresized (opacity 0) while dragging its compact ghost
     dragging_tag[c] = orig_key
     c.floating = true
-    c.ontop = true
-    c.opacity = math.min(orig_opacity or 1, 0.68)
-    c.border_color = beautiful.bg_focus or beautiful.border_focus or orig_bc
-    c:geometry(orig_geom)
-    c:raise()
-    drag_outer = client_outer(c, orig_geom)
+    c.opacity = 0
+
+    ghost:geometry({
+        x = math.floor(start_m.x - grab_rx * gw + 0.5),
+        y = math.floor(start_m.y - grab_ry * gh + 0.5),
+        width = gw,
+        height = gh,
+    })
+    ghost_canvas:emit_signal("widget::redraw_needed")
+    ghost.visible = true
 
     local target, side, drop_s
     local prev_b4, prev_b5 = false, false
 
     local function cleanup_drag()
         dragging_tag[c] = nil
-        drag_outer = nil
-        preview_geom = nil
+        ghost.visible = false
+        ghost_state.img = nil
+        ghost_state.icon = nil
         if c.valid then
             c.ontop = orig_ontop
             c.opacity = orig_opacity or 1
@@ -924,8 +1000,9 @@ function M.drag_move(c)
     mousegrabber.run(function(m)
         if not c.valid then
             dragging_tag[c] = nil
-            drag_outer = nil
-            preview_geom = nil
+            ghost.visible = false
+            ghost_state.img = nil
+            ghost_state.icon = nil
             if anim.started then anim:stop() end
             preview.visible = false
             return false
@@ -945,21 +1022,18 @@ function M.drag_move(c)
                 c:move_to_tag(next_t)
                 next_t:view_only()
                 client.focus = c
-                c:raise()
             end
         end
 
         local g
         target, side, g, drop_s = drop_spot(c, m.x, m.y)
         if m.buttons[1] then
-            local ng = {
-                x = m.x - grab_dx,
-                y = m.y - grab_dy,
-                width = orig_geom.width,
-                height = orig_geom.height,
-            }
-            c:geometry(ng)
-            drag_outer = client_outer(c, ng)
+            ghost:geometry({
+                x = math.floor(m.x - grab_rx * gw + 0.5),
+                y = math.floor(m.y - grab_ry * gh + 0.5),
+                width = gw,
+                height = gh,
+            })
 
             if target or (drop_s and drop_s ~= c.screen) then
                 local r
@@ -1015,14 +1089,10 @@ function M.drag_move(c)
                         start = { x = r.x, y = r.y + r.height - t, width = r.width, height = t }
                     end
 
-                    preview_geom = start
                     preview:geometry(start)
                     preview.visible = true
-                    c.ontop = true
-                    c:raise()
                 end
 
-                if preview_canvas then preview_canvas:emit_signal("widget::redraw_needed") end
                 if not anim.started then anim:start() end
             else
                 if anim.started then anim:stop() end

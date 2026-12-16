@@ -1,0 +1,10 @@
+{
+  "name": "awesomesauce-preview-dummy",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "node server.js",
+    "build": "node --check server.js",
+    "start": "node server.js"
+  }
+}
