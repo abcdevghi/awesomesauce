@@ -23,7 +23,7 @@ local function hide_preview()
     snap.img, snap.w, snap.h, snap.icon = nil, nil, nil, nil
     if preview_box then
         preview_box.visible = false
-        preview_box.opacity = 0.92
+        preview_box.opacity = 1
     end
 end
 
@@ -32,7 +32,7 @@ settle_timer:connect_signal("timeout", function()
     if settle_step <= 2 then
         return
     elseif settle_step == 3 then
-        if preview_box then preview_box.opacity = 0.50 end
+        if preview_box then preview_box.opacity = 0.55 end
     else
         hide_preview()
     end
@@ -69,7 +69,7 @@ local function get_preview()
 
         local br, bg, bb = gears.color.parse_color(beautiful.bg_normal or "#1e1e2e")
         gears.shape.rounded_rect(cr, w, h, rad)
-        cr:set_source_rgba(br or 0.12, bg or 0.12, bb or 0.18, 0.88)
+        cr:set_source_rgba(br or 0.12, bg or 0.12, bb or 0.18, 1.0)
         cr:fill()
 
         if snap.img and snap.w > 0 and snap.h > 0 then
@@ -99,12 +99,12 @@ local function get_preview()
             cr:restore()
         end
 
-        local col = beautiful.bg_focus or beautiful.popup_accent or beautiful.border_focus or "#74c7ec"
+        local col = beautiful.border_focus or beautiful.bg_focus or beautiful.popup_accent or "#74c7ec"
         local r, g, b = gears.color.parse_color(col)
         if w > 4 and h > 4 then
             cr:translate(1, 1)
             gears.shape.rounded_rect(cr, w - 2, h - 2, math.max(0, rad - 1))
-            cr:set_source_rgba(r or 0.45, g or 0.78, b or 0.93, 0.92)
+            cr:set_source_rgba(r or 0.45, g or 0.78, b or 0.93, 1.0)
             cr:set_line_width(2)
             cr:stroke()
         end
@@ -115,7 +115,7 @@ local function get_preview()
         ontop = true,
         visible = false,
         input_passthrough = true,
-        opacity = 0.92,
+        opacity = 1,
         bg = "#00000000",
         border_width = 0,
         type = "dnd",
@@ -184,9 +184,10 @@ function M.start(c)
         snap.img, snap.w, snap.h = capture_snapshot(c, g0.width, g0.height)
         local ok_ic, ic = pcall(gears.surface, c.icon)
         snap.icon = (not snap.img and ok_ic) and ic or nil
+        awesome._snapshot_client = c
         if mod.reserve then mod.reserve(c, true) end
         c.hidden = true
-        pbox.opacity = 0.92
+        pbox.opacity = 1
         pbox:geometry(outer_geom(g0, c))
         pcanvas:emit_signal("widget::redraw_needed")
         pbox.visible = true
@@ -194,6 +195,7 @@ function M.start(c)
 
     mousegrabber.run(function(m)
         if not c.valid then
+            if awesome._snapshot_client == c then awesome._snapshot_client = nil end
             if mod and mod.reserve then mod.reserve(c, false) end
             hide_preview()
             return false
@@ -204,6 +206,7 @@ function M.start(c)
                 if mod.reserve then mod.reserve(c, false) end
                 if last_geom then c:geometry(last_geom) end
                 c.hidden = false
+                if awesome._snapshot_client == c then awesome._snapshot_client = nil end
                 if last_dx ~= 0 or last_dy ~= 0 then
                     mod.drag_abs(st, last_dx, last_dy)
                 else

@@ -28,6 +28,7 @@ local ghost_state = {}
 
 local tick = 0
 client.connect_signal("focus", function(c)
+    if awesome._snapshot_client and c ~= awesome._snapshot_client then return end
     tick = tick + 1
     focus_tick[c] = tick
     if not c.floating and not c.fullscreen and c.screen then
@@ -912,7 +913,75 @@ anim:connect_signal("timeout", function()
     if done then anim:stop() end
 end)
 
+local function ensure_ghost()
+    if ghost then return ghost end
+    local radius = tonumber(beautiful.window_radius or beautiful.border_radius) or 10
+    ghost_canvas = wibox.widget.base.make_widget()
+    function ghost_canvas:fit(_, w, h) return w, h end
+    function ghost_canvas:draw(_, cr, w, h)
+        if w <= 0 or h <= 0 then return end
+        local rad = math.min(radius, w / 2, h / 2)
+        cr:save()
+
+        local br, bg, bb = gears.color.parse_color(beautiful.bg_normal or "#1e1e2e")
+        gears.shape.rounded_rect(cr, w, h, rad)
+        cr:set_source_rgba(br or 0.12, bg or 0.12, bb or 0.18, 1.0)
+        cr:fill()
+
+        if ghost_state.img and ghost_state.sw > 0 and ghost_state.sh > 0 then
+            cr:save()
+            gears.shape.rounded_rect(cr, w, h, rad)
+            cr:clip()
+            cr:scale(w / ghost_state.sw, h / ghost_state.sh)
+            cr:set_source_surface(ghost_state.img, 0, 0)
+            local pat = cr:get_source()
+            if pat and pat.set_filter then pat:set_filter(cairo.Filter.BILINEAR) end
+            cr:paint()
+            cr:restore()
+        elseif ghost_state.icon then
+            local iw, ih = 32, 32
+            if gears.surface.get_size then
+                local ok_sz, w2, h2 = pcall(gears.surface.get_size, ghost_state.icon)
+                if ok_sz and w2 and h2 and w2 > 0 and h2 > 0 then
+                    iw, ih = w2, h2
+                end
+            end
+            local sz = math.min(48, math.floor(math.min(w, h) * 0.45))
+            cr:save()
+            cr:translate(math.floor((w - sz) / 2), math.floor((h - sz) / 2))
+            cr:scale(sz / iw, sz / ih)
+            cr:set_source_surface(ghost_state.icon, 0, 0)
+            cr:paint()
+            cr:restore()
+        end
+
+        local col = beautiful.border_focus or beautiful.bg_focus or "#89b4fa"
+        local r, g, b = gears.color.parse_color(col)
+        if w > 4 and h > 4 then
+            cr:translate(1, 1)
+            gears.shape.rounded_rect(cr, w - 2, h - 2, math.max(0, rad - 1))
+            cr:set_source_rgba(r or 0.54, g or 0.71, b or 0.98, 1.0)
+            cr:set_line_width(2)
+            cr:stroke()
+        end
+        cr:restore()
+    end
+
+    ghost = wibox({
+        ontop = true,
+        type = "dnd",
+        opacity = 1,
+        visible = false,
+        input_passthrough = true,
+        bg = "#00000000",
+        border_width = 0,
+        widget = ghost_canvas,
+    })
+    return ghost
+end
+
 local function ensure_preview()
+    ensure_ghost() -- created first so preview always stacks above full-size opaque snapshot
     if preview then return preview end
     local radius = tonumber(beautiful.window_radius or beautiful.border_radius) or 10
     preview_canvas = wibox.widget.base.make_widget()
@@ -970,74 +1039,6 @@ local function make_ghost_surface(c, ow, oh)
     return img, sw, sh
 end
 
-local function ensure_ghost()
-    ensure_preview() -- created first so ghost always stacks above preview
-    if ghost then return ghost end
-    local radius = tonumber(beautiful.window_radius or beautiful.border_radius) or 10
-    ghost_canvas = wibox.widget.base.make_widget()
-    function ghost_canvas:fit(_, w, h) return w, h end
-    function ghost_canvas:draw(_, cr, w, h)
-        if w <= 0 or h <= 0 then return end
-        local rad = math.min(radius, w / 2, h / 2)
-        cr:save()
-
-        local br, bg, bb = gears.color.parse_color(beautiful.bg_normal or "#1e1e2e")
-        gears.shape.rounded_rect(cr, w, h, rad)
-        cr:set_source_rgba(br or 0.12, bg or 0.12, bb or 0.18, 0.88)
-        cr:fill()
-
-        if ghost_state.img and ghost_state.sw > 0 and ghost_state.sh > 0 then
-            cr:save()
-            gears.shape.rounded_rect(cr, w, h, rad)
-            cr:clip()
-            cr:scale(w / ghost_state.sw, h / ghost_state.sh)
-            cr:set_source_surface(ghost_state.img, 0, 0)
-            local pat = cr:get_source()
-            if pat and pat.set_filter then pat:set_filter(cairo.Filter.BILINEAR) end
-            cr:paint()
-            cr:restore()
-        elseif ghost_state.icon then
-            local iw, ih = 32, 32
-            if gears.surface.get_size then
-                local ok_sz, w2, h2 = pcall(gears.surface.get_size, ghost_state.icon)
-                if ok_sz and w2 and h2 and w2 > 0 and h2 > 0 then
-                    iw, ih = w2, h2
-                end
-            end
-            local sz = math.min(48, math.floor(math.min(w, h) * 0.45))
-            cr:save()
-            cr:translate(math.floor((w - sz) / 2), math.floor((h - sz) / 2))
-            cr:scale(sz / iw, sz / ih)
-            cr:set_source_surface(ghost_state.icon, 0, 0)
-            cr:paint()
-            cr:restore()
-        end
-
-        local col = beautiful.bg_focus or beautiful.border_focus or "#89b4fa"
-        local r, g, b = gears.color.parse_color(col)
-        if w > 4 and h > 4 then
-            cr:translate(1, 1)
-            gears.shape.rounded_rect(cr, w - 2, h - 2, math.max(0, rad - 1))
-            cr:set_source_rgba(r or 0.54, g or 0.71, b or 0.98, 0.90)
-            cr:set_line_width(2)
-            cr:stroke()
-        end
-        cr:restore()
-    end
-
-    ghost = wibox({
-        ontop = true,
-        type = "dnd",
-        opacity = 0.90,
-        visible = false,
-        input_passthrough = true,
-        bg = "#00000000",
-        border_width = 0,
-        widget = ghost_canvas,
-    })
-    return ghost
-end
-
 local ghost_anim = gears.timer({ timeout = 1 / 60 })
 local ghost_settle = gears.timer({ timeout = 0.016 })
 local settle_step = 0
@@ -1051,7 +1052,7 @@ local function hide_ghost_overlay()
     ghost_state.icon = nil
     if ghost then
         ghost.visible = false
-        ghost.opacity = 0.90
+        ghost.opacity = 1
     end
 end
 
@@ -1062,7 +1063,7 @@ ghost_settle:connect_signal("timeout", function()
     if settle_step <= 2 then
         return
     elseif settle_step == 3 then
-        if ghost then ghost.opacity = 0.60 end
+        if ghost then ghost.opacity = 0.65 end
     elseif settle_step == 4 then
         if ghost then ghost.opacity = 0.30 end
     else
@@ -1084,11 +1085,14 @@ local function finish_landing()
         if lc.valid then
             if inner then lc:geometry(inner) end
             lc.hidden = false
+            if awesome._snapshot_client == lc then awesome._snapshot_client = nil end
             client.focus = lc
             lc:raise()
             if lc.screen and lc.screen.valid then
                 awful.layout.arrange(lc.screen)
             end
+        elseif awesome._snapshot_client == lc then
+            awesome._snapshot_client = nil
         end
     end
 
@@ -1107,20 +1111,7 @@ ghost_anim:connect_signal("timeout", function()
         finish_landing()
         return
     end
-    if ghost_state.mode == "shrink" then
-        local dw = ghost_state.gw - cur.width
-        local dh = ghost_state.gh - cur.height
-        local done = (math.abs(dw) < 2 and math.abs(dh) < 2)
-        cur.width = done and ghost_state.gw or math.floor(cur.width + dw * 0.35 + 0.5)
-        cur.height = done and ghost_state.gh or math.floor(cur.height + dh * 0.35 + 0.5)
-        cur.x = math.floor(ghost_state.mx - ghost_state.grab_rx * cur.width + 0.5)
-        cur.y = math.floor(ghost_state.my - ghost_state.grab_ry * cur.height + 0.5)
-        ghost:geometry(cur)
-        if done then
-            ghost_anim:stop()
-            ghost_state.mode = nil
-        end
-    elseif ghost_state.mode == "land" then
+    if ghost_state.mode == "land" then
         local lc = ghost_state.client
         local goal_g = ghost_state.goal
         if not lc or not lc.valid or not goal_g then
@@ -1154,7 +1145,7 @@ function M.drag_move(c)
         finish_landing()
     end
     hide_ghost_overlay()
-    ensure_ghost()
+    ensure_preview()
 
     local start_m = mouse.coords()
     local orig_geom = c:geometry()
@@ -1169,10 +1160,6 @@ function M.drag_move(c)
     local oh = start_outer.height
     local grab_rx = math.max(0, math.min(1, (start_m.x - start_outer.x) / ow))
     local grab_ry = math.max(0, math.min(1, (start_m.y - start_outer.y) / oh))
-    local sc = math.min(0.48, 460 / ow, 340 / oh)
-    sc = math.max(sc, math.min(1, 180 / math.max(ow, oh)))
-    local gw = math.max(80, math.floor(ow * sc + 0.5))
-    local gh = math.max(60, math.floor(oh * sc + 0.5))
 
     ghost_state.img, ghost_state.sw, ghost_state.sh = make_ghost_surface(c, orig_geom.width, orig_geom.height)
     local ok_ic, ic = pcall(gears.surface, c.icon)
@@ -1182,7 +1169,8 @@ function M.drag_move(c)
     local orig_key = tree_key(orig_s)
     local orig_tag = c.first_tag or (orig_s and orig_s.selected_tag)
 
-    -- Unmap real client while keeping its BSP slot and order reserved so picom leaves zero blur overlay
+    -- Unmap real client while keeping its focus status & BSP slot/order reserved
+    awesome._snapshot_client = c
     dragging_tag[c] = orig_key
     M.reserve(c, true)
     landing_geom[c] = start_outer
@@ -1192,28 +1180,26 @@ function M.drag_move(c)
     ghost_state.cur = {
         x = start_outer.x,
         y = start_outer.y,
-        width = start_outer.width,
-        height = start_outer.height,
+        width = ow,
+        height = oh,
     }
-    ghost_state.gw = gw
-    ghost_state.gh = gh
     ghost_state.grab_rx = grab_rx
     ghost_state.grab_ry = grab_ry
     ghost_state.mx = start_m.x
     ghost_state.my = start_m.y
-    ghost_state.mode = "shrink"
+    ghost_state.mode = nil
 
-    ghost.opacity = 0.90
+    ghost.opacity = 1
     ghost:geometry(ghost_state.cur)
     ghost_canvas:emit_signal("widget::redraw_needed")
     ghost.visible = true
-    if not ghost_anim.started then ghost_anim:start() end
 
     local target, side, drop_s
     local prev_b4, prev_b5 = false, false
 
     mousegrabber.run(function(m)
         if not c.valid then
+            if awesome._snapshot_client == c then awesome._snapshot_client = nil end
             dragging_tag[c] = nil
             M.reserve(c, false)
             ghost_state.mode = nil

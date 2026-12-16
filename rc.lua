@@ -4,6 +4,13 @@ pcall(require, "luarocks.loader")
 local gears = require("gears")
 local awful = require("awful")
 require("awful.autofocus")
+local orig_focus_filter = awful.client.focus.filter
+awful.client.focus.filter = function(c)
+    if awesome._snapshot_client and c ~= awesome._snapshot_client then
+        return nil
+    end
+    return orig_focus_filter(c)
+end
 local beautiful = require("beautiful")
 
 -- awesome is the notification daemon now (dunst removed)
@@ -142,6 +149,7 @@ client.connect_signal("property::fullscreen", function(c)
     sync_fullscreen_backdrop(c.screen)
 end)
 client.connect_signal("unmanage", function(c)
+    if awesome._snapshot_client == c then awesome._snapshot_client = nil end
     if c.fullscreen then
         c.fullscreen = false
         sync_fullscreen_backdrop(c.screen)
@@ -150,6 +158,7 @@ end)
 tag.connect_signal("property::selected", function(t)
     if t and t.screen then sync_fullscreen_backdrop(t.screen) end
     gears.timer.delayed_call(function()
+        if awesome._snapshot_client then return end
         if mainmenu.is_open() then return end
         if keybinds.allow_mouse_enter and not keybinds.allow_mouse_enter() then return end
         local mc = mouse.current_client
@@ -175,11 +184,29 @@ if beautiful.window_shape_native then
 end
 
 -- Border colour follows focus
-client.connect_signal("focus", function(c) c.border_color = beautiful.border_focus end)
-client.connect_signal("unfocus", function(c) c.border_color = beautiful.border_normal end)
+client.connect_signal("focus", function(c)
+    if awesome._snapshot_client and c ~= awesome._snapshot_client then
+        c.border_color = beautiful.border_normal
+        if not awesome._snapshot_clearing then
+            awesome._snapshot_clearing = true
+            client.focus = nil
+            awesome._snapshot_clearing = false
+        end
+        return
+    end
+    c.border_color = beautiful.border_focus
+end)
+client.connect_signal("unfocus", function(c)
+    if awesome._snapshot_client == c then
+        c.border_color = beautiful.border_focus
+        return
+    end
+    c.border_color = beautiful.border_normal
+end)
 
 -- focus_follows_mouse yes (Hyprland-like: do not steal focus while a context menu is alive)
 client.connect_signal("mouse::enter", function(c)
+    if awesome._snapshot_client then return end
     if mainmenu.is_open() then return end
     if keybinds.allow_mouse_enter and not keybinds.allow_mouse_enter() then return end
     local btns = mouse.coords().buttons

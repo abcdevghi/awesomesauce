@@ -101,6 +101,7 @@ end
 local focus_stamp = setmetatable({}, { __mode = "k" })
 local stamp = 0
 client.connect_signal("focus", function(c)
+    if awesome._snapshot_client and c ~= awesome._snapshot_client then return end
     stamp = stamp + 1
     focus_stamp[c] = stamp
     for _, t in ipairs(c:tags()) do t:emit_signal("property::name") end -- refresh taglist icons
@@ -433,7 +434,14 @@ return function(s)
     -- Middle: tasklist (icon for every window, title only for the focused one)
     s.tasklist = awful.widget.tasklist({
         screen = s,
-        filter = awful.widget.tasklist.filter.currenttags,
+        filter = function(c, scr)
+            if c == awesome._snapshot_client and c.screen == scr then
+                for _, t in ipairs(c:tags()) do
+                    if t.selected then return true end
+                end
+            end
+            return awful.widget.tasklist.filter.currenttags(c, scr)
+        end,
         buttons = gears.table.join(
             awful.button({}, 1, function(c)
                 if mainmenu.is_open() then mainmenu:hide(); return end
@@ -461,7 +469,7 @@ return function(s)
             end)
         ),
         source = function()
-            local f = client.focus
+            local f = awesome._snapshot_client or client.focus
             local list = {}
             if f then list[1] = f end
             for _, c in ipairs(client.get()) do
@@ -489,13 +497,21 @@ return function(s)
             create_callback = function(self, c)
                 self._client = c
                 self:get_children_by_id("clienticon")[1].client = c
-                self:get_children_by_id("text_role")[1].visible = (c == client.focus)
+                self:get_children_by_id("text_role")[1].visible = (c == (awesome._snapshot_client or client.focus))
+                if c == awesome._snapshot_client then
+                    self.bg = beautiful.tasklist_bg_focus
+                    self.fg = beautiful.tasklist_fg_focus
+                end
                 tip({ self }, function() return (self._client and self._client.valid) and (self._client.name or "") or "" end)
             end,
             update_callback = function(self, c)
                 self._client = c
                 self:get_children_by_id("clienticon")[1].client = c
-                self:get_children_by_id("text_role")[1].visible = (c == client.focus)
+                self:get_children_by_id("text_role")[1].visible = (c == (awesome._snapshot_client or client.focus))
+                if c == awesome._snapshot_client then
+                    self.bg = beautiful.tasklist_bg_focus
+                    self.fg = beautiful.tasklist_fg_focus
+                end
             end,
         },
     })
